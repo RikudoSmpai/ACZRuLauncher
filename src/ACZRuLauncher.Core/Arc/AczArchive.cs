@@ -33,6 +33,7 @@ namespace ACZRuLauncher.Core.Arc
         public const int Trail = 8;
 
         private readonly FileStream _f;
+        private readonly (long At, byte[] Data)[] _over = Array.Empty<(long, byte[])>();
         public string Path { get; }
         public long Size { get; }
         public uint K1 { get; }
@@ -52,13 +53,18 @@ namespace ACZRuLauncher.Core.Arc
         private readonly ArcEntry[] _entries;
         private readonly Dictionary<string, int> _index = new Dictionary<string, int>(StringComparer.Ordinal);
 
-        public AczArchive(string path)
+        public AczArchive(string path) : this(path, -1) { }
+
+        /// <summary>Архив, каким он станет после отката: другая длина, а поверх файла — куски из резервной копии.
+        /// Сам файл не меняется: так новый перевод готовят, пока в игре ещё стоит прежний.</summary>
+        internal AczArchive(string path, long size, params (long At, byte[] Data)[] over)
         {
             Path = path;
+            _over = over;
             _f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16);
             try
             {
-                Size = _f.Length;
+                Size = size < 0 ? _f.Length : size;
                 if (Size < Hdr + Trail + 16) throw new InvalidDataException("файл слишком короткий для архива ACZ");
                 var h = ReadRaw(0, Hdr);
                 if (BitConverter.ToUInt32(h, 0) != MagicOut) throw new InvalidDataException("не архив ACZ (заголовок не тот)");
@@ -122,6 +128,11 @@ namespace ACZRuLauncher.Core.Arc
                 int r = _f.Read(buf, got, n - got);
                 if (r <= 0) throw new EndOfStreamException("архив короче ожидаемого");
                 got += r;
+            }
+            foreach (var (at, data) in _over)
+            {
+                long lo = Math.Max(at, fileOffset), hi = Math.Min(at + data.Length, fileOffset + n);
+                if (hi > lo) Buffer.BlockCopy(data, (int)(lo - at), buf, (int)(lo - fileOffset), (int)(hi - lo));
             }
             return buf;
         }

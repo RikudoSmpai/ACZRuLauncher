@@ -133,6 +133,9 @@ namespace ACZRuLauncher.Core
         public ExeModule? Module { get; set; }
         /// <summary>Что сказать игроку про модуль после установки (чужой version.dll, античит); null — нечего.</summary>
         public string? ModuleMessage { get; private set; }
+        internal Func<string, long> DiskFree { get; set; } = DefaultDiskFree;
+        /// <summary>Запас места на диске.</summary>
+        public const long Reserve = 16L << 20;
         /// <summary>Только для тестов: вызывается после записи таблицы, до записи хвоста (имитация обрыва).</summary>
         internal Action<string>? AfterTableWritten { get; set; }
 
@@ -279,12 +282,20 @@ namespace ACZRuLauncher.Core
                 return;
             }
 
-            // 1. всё, что не оригинал (наш прошлый перевод, оборванная установка), — сначала к оригиналу
-            foreach (var a in st.Archives.Where(a => a.State != ArcState.Original))
+            // 1. оборванную установку убираем сразу: игра с ней может не запуститься. Целый прежний перевод пока стоит:
+            //    не хватит места или пакет не подойдёт — игрок останется с ним, а не без перевода
+            var old = st.Archives.Where(a => a.State != ArcState.Original).Select(a => a.Name).ToList();
+            void RestoreOld()
             {
-                progress.Report(new InstallProgress($"Возвращаю оригинал {a.Name}…", 0.25));
-                RestoreOne(a.Name, Spec(a.Name));
+                foreach (var name in old)
+                {
+                    progress.Report(new InstallProgress($"Возвращаю оригинал {name}…", 0.6));
+                    RestoreOne(name, Spec(name));
+                }
+                old.Clear();
             }
+            bool broken = st.Archives.Any(a => a.State == ArcState.Interrupted);
+            if (broken) RestoreOld();
             ct.ThrowIfCancellationRequested();
 
             // 2. новые файлы — в памяти, до первого байта записи; каждый сверяется с пакетом
@@ -298,16 +309,19 @@ namespace ACZRuLauncher.Core
             }
 
             // 3. место на диске
-            long need = patches.Sum(p => (long)p.Patch.TailNew.Length) + (16L << 20);
+            long need = Math.Max(0, patches.Sum(p => p.Patch.PatchedSize - new FileInfo(Target(p.Name)).Length)) + Reserve;
             long free = DiskFree(GameDir);
             if (free >= 0 && free < need)
-                throw new IOException($"Мало места на диске с игрой: свободно {free >> 20} МБ, нужно {need >> 20} МБ.");
+                throw new DiskSpaceException($"Мало места на диске с игрой: свободно {free >> 20} МБ, нужно {need >> 20} МБ." +
+                                             (old.Count > 0 ? " Прежний перевод остался на месте." :
+                                              broken ? " Оборванная установка убрана, перевода в игре сейчас нет." : ""));
 
             // 4. права на запись и бэкап областей всех архивов — до первой записи.
             //    «Только чтение» у файлов раздачи снимаем сами; если запись всё равно запрещена — понятная ошибка
             //    здесь, пока архивы не тронуты (24.11: иначе ложное «вернуть оригинал не удалось» про целые файлы).
             EnsureGameClosed();
             foreach (var p in patches) EnsureWritable(p.Name);
+            RestoreOld();
             foreach (var p in patches) WriteBackup(p.Name, p.Spec, p.Patch);
             Log("бэкап областей: " + BackupDir);
 
@@ -483,10 +497,23 @@ namespace ACZRuLauncher.Core
             $"{string.Join(" и ", names)} не совпадает с оригиналом Steam-версии: другая версия игры, другой мод или файл повреждён. " +
             "Лаунчер его не трогает. Верните оригинал: Steam → Свойства игры → Установленные файлы → «Проверить целостность файлов», затем повторите.";
 
+        /// <summary>Исходный архив. Если в файле ещё стоит прежний перевод — он же с таблицей, хвостом и длиной из резервной копии.</summary>
+        private AczArchive OpenOriginal(string name, PackArchive spec)
+        {
+            var path = Target(name);
+            if (IsOriginal(name, spec)) return new AczArchive(path);
+            var bk = LoadBackup(name, spec) ?? throw new InstallException(NoBackupText(name));
+            return new AczArchive(path, bk.OrigSize, (bk.TableFileOff, File.ReadAllBytes(Bpath(name, "table.bin"))),
+                                  (bk.OrigSize - AczArchive.Trail, File.ReadAllBytes(Bpath(name, "trailer.bin"))));
+        }
+
+        private static string NoBackupText(string name) =>
+            $"Нет бэкапа для {name} — вернуть оригинал может только Steam: Свойства игры → Установленные файлы → «Проверить целостность файлов».";
+
         /// <summary>Новые файлы одного архива: исходник из архива игрока + дельта из пакета; каждая проверка — по sha256.</summary>
         private ArcPatch Prepare(string name, PackArchive spec, IProgress<InstallProgress> progress, CancellationToken ct)
         {
-            using var arc = new AczArchive(Target(name));
+            using var arc = OpenOriginal(name, spec);
             var repl = new Dictionary<string, byte[]>(StringComparer.Ordinal);
             for (int i = 0; i < spec.Files.Count; i++)
             {
@@ -636,8 +663,7 @@ namespace ACZRuLauncher.Core
         private void RestoreOne(string name, PackArchive spec)
         {
             var path = Target(name);
-            var bk = LoadBackup(name, spec) ?? throw new InstallException(
-                $"Нет бэкапа для {name} — вернуть оригинал может только Steam: Свойства игры → Установленные файлы → «Проверить целостность файлов».");
+            var bk = LoadBackup(name, spec) ?? throw new InstallException(NoBackupText(name));
             if (ShaIfRolledBack(path, bk) != spec.OrigSha256)
                 throw new InstallException($"{name}: откат не даст оригинал (файл изменён не нами). " +
                                            "Steam → Свойства игры → Установленные файлы → «Проверить целостность файлов».");
@@ -722,7 +748,7 @@ namespace ACZRuLauncher.Core
             return b;
         }
 
-        private static long DiskFree(string dir)
+        internal static long DefaultDiskFree(string dir)
         {
             try { return new DriveInfo(System.IO.Path.GetPathRoot(System.IO.Path.GetFullPath(dir))!).AvailableFreeSpace; } catch { return -1; }
         }
@@ -749,9 +775,15 @@ namespace ACZRuLauncher.Core
     }
 
     /// <summary>Ошибка с понятным текстом для окна.</summary>
-    public sealed class InstallException : Exception
+    public class InstallException : Exception
     {
         public InstallException(string message, Exception? inner = null) : base(message, inner) { }
+    }
+
+    /// <summary>Не хватает места на диске. Остальное ставить тоже не стоит.</summary>
+    public sealed class DiskSpaceException : InstallException
+    {
+        public DiskSpaceException(string message) : base(message) { }
     }
 
     /// <summary>IProgress без SynchronizationContext — пересчёт долей в том же потоке.</summary>

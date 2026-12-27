@@ -296,6 +296,68 @@ namespace ACZRuLauncher.Tests
             AssertOriginal(w);
         }
 
+        /// <summary>Пакет-обновление: файлы длиннее прежних на grow байт.</summary>
+        internal static string NextPack(World w, string version, int grow)
+        {
+            var dir = Path.Combine(Path.GetDirectoryName(w.PackDir)!, version);
+            var e = w.Entries.Select(x => new Synthetic.PackEntry { Arc = x.Arc, Path = x.Path, Src = x.Src, Png = x.Png,
+                                          Out = x.Out.Concat(Synthetic.Noise(77, x.Png ? 0 : grow)).ToArray() }).ToList();
+            Synthetic.WritePack(dir, version, new Dictionary<string, byte[]> { ["a.arc"] = w.OrigA, ["d.arc"] = w.OrigD }, e);
+            return dir;
+        }
+
+        [Fact]
+        public void Update_LowSpaceOrBadPack_OldTranslationStays()
+        {
+            var w = Make("t-1");
+            var one = w.Installer();
+            one.Install(NoProgress, CancellationToken.None);
+            byte[] a = File.ReadAllBytes(w.A), d = File.ReadAllBytes(w.D);
+            var inst = w.Installer(NextPack(w, "t-2", 200000));                 // место кончится: новый перевод заметно больше
+            long free = TranslationInstaller.Reserve;
+            inst.DiskFree = _ => free;
+            var ex = Assert.Throws<DiskSpaceException>(() => inst.Install(NoProgress, CancellationToken.None));
+            Assert.Contains("Прежний перевод остался на месте", ex.Message);
+            Assert.Equal(a, File.ReadAllBytes(w.A)); Assert.Equal(d, File.ReadAllBytes(w.D));
+            Assert.Equal(Overall.NeedsUpdate, inst.Inspect().Overall);
+            Assert.Equal(Overall.Installed, w.Installer().Inspect().Overall);  // записи тоже прежние
+
+            // пакет не подходит к игре — тоже остаёмся с прежним переводом
+            var bad = NextPack(w, "t-bad", 10);
+            File.WriteAllBytes(Path.Combine(bad, "deltas", "d", "select.msa.acd"), new byte[50]);
+            Assert.ThrowsAny<Exception>(() => w.Installer(bad).Install(NoProgress, CancellationToken.None));
+            Assert.Equal(a, File.ReadAllBytes(w.A)); Assert.Equal(d, File.ReadAllBytes(w.D));
+
+            // места ровно столько, сколько нужно; то, что лежало поверх прежнего перевода, даёт тот же файл, что и установка с нуля
+            free = long.MaxValue; inst.Install(NoProgress, CancellationToken.None);
+            byte[] a2 = File.ReadAllBytes(w.A), d2 = File.ReadAllBytes(w.D);
+            long grow = a2.Length - a.Length + d2.Length - d.Length;
+            one.Remove(NoProgress, CancellationToken.None); AssertOriginal(w);
+            one.Install(NoProgress, CancellationToken.None);
+            free = TranslationInstaller.Reserve + grow - 1;
+            Assert.Throws<DiskSpaceException>(() => inst.Install(NoProgress, CancellationToken.None));
+            free++;
+            inst.Install(NoProgress, CancellationToken.None);
+            Assert.Equal(a2, File.ReadAllBytes(w.A)); Assert.Equal(d2, File.ReadAllBytes(w.D));
+            inst.Remove(NoProgress, CancellationToken.None); AssertOriginal(w);
+            free = long.MaxValue;
+            inst.Install(NoProgress, CancellationToken.None);
+            Assert.Equal(a2, File.ReadAllBytes(w.A)); Assert.Equal(d2, File.ReadAllBytes(w.D));
+        }
+
+        [Fact]
+        public void Repair_LowSpace_BrokenInstallIsRemoved()
+        {
+            var w = Make();
+            var inst = w.Installer();
+            inst.Install(NoProgress, CancellationToken.None);
+            using (var f = new FileStream(w.A, FileMode.Open)) f.SetLength(w.OrigA.Length + 100);
+            inst.DiskFree = _ => 0;
+            var ex = Assert.Throws<DiskSpaceException>(() => inst.Install(NoProgress, CancellationToken.None));
+            Assert.Contains("Оборванная установка убрана", ex.Message);
+            AssertOriginal(w);
+        }
+
         [Fact]
         public void SrcExtra_CopiesFromOtherFilesOfTheArchive()
         {
