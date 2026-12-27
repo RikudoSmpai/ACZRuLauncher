@@ -276,6 +276,7 @@ namespace ACZRuLauncher.Core
             try
             {
                 var bk = Load<BackupInfo>(Bpath(from, name, "backup.json"))!;
+                var was = bk.Target;
                 bk.Target = Target(name);
                 foreach (var what in new[] { "table.bin", "trailer.bin" }) SafeFile.Write(Bpath(name, what), File.ReadAllBytes(Bpath(from, name, what)));
                 Save(Bpath(name, "backup.json"), bk);
@@ -286,6 +287,10 @@ namespace ACZRuLauncher.Core
                 }
                 if (record != null) SafeFile.Write(Bpath(name, Installed), File.ReadAllBytes(Bpath(from, name, record)));
                 Log($"{name}: перевод ставил этот лаунчер в другую папку, резервная копия взята из {from}");
+                // игру именно перенесли, а не скопировали: записи уходят вместе с ней. Иначе она вернётся в прежнюю папку, и лаунчер
+                // поверит старым — например, вернёт язык меню, который был там когда-то
+                if (was.Length > 0 && !File.Exists(was) && Directory.Exists(System.IO.Path.GetPathRoot(was)))
+                    foreach (var f in new[] { MenuBackupName, ExeModule.RecordName, name + "." + Installed, name + "." + Next }) TryDelete(System.IO.Path.Combine(from, f));
                 return true;
             }
             catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException) { Log($"{name}: резервную копию не перенести: {ex.Message}"); return false; }
@@ -372,7 +377,7 @@ namespace ACZRuLauncher.Core
             if (st.Overall == Overall.Installed)
             {
                 Log("уже установлено");
-                InstallMenu();
+                InstallMenu(fresh: false);
                 InstallModule();
                 progress.Report(new InstallProgress("Готово", 1));
                 return;
@@ -471,7 +476,7 @@ namespace ACZRuLauncher.Core
                                            "Не поможет — Steam → Свойства игры → Установленные файлы → «Проверить целостность файлов».", ex);
             }
             // 6. русское меню и модуль acz.exe — только когда оба архива стоят и проверены
-            InstallMenu();
+            InstallMenu(fresh: st.Overall == Overall.NotInstalled);
             InstallModule();
             progress.Report(new InstallProgress("Готово", 1));
         }
@@ -513,14 +518,16 @@ namespace ACZRuLauncher.Core
 
         /// <summary>Русское меню: SystemLanguage=UK. Прежнее значение — в бэкап, если его там ещё нет (при обновлении
         /// и переустановке бэкап хранит то, что было до первой установки). Ошибка здесь установку не отменяет:
-        /// архивы уже стоят, а меню видно в состоянии (MenuRussian).</summary>
-        private MenuFix SetMenuRussian()
+        /// архивы уже стоят, а меню видно в состоянии (MenuRussian).
+        /// fresh — перевода перед этим не было. Тогда бэкап, если он есть, остался от прошлой жизни этой папки (игру унесли или
+        /// удалили вместе с переводом), и верить ему можно, только пока в файле всё ещё наш UK.</summary>
+        private MenuFix SetMenuRussian(bool fresh = false)
         {
             try
             {
                 if (!File.Exists(MenuIni)) { Log("язык меню: нет settings\\setting.ini — меню английское, пока игру не запустят один раз"); return MenuFix.NoIni; }
                 var cur = MenuLanguage.Read(MenuIni);
-                if (Load<MenuBackup>(MenuBackupPath) == null)
+                if (Load<MenuBackup>(MenuBackupPath) == null || fresh && !MenuLanguage.IsRussian(cur))
                 {
                     Directory.CreateDirectory(BackupDir);
                     Save(MenuBackupPath, new MenuBackup
@@ -539,9 +546,9 @@ namespace ACZRuLauncher.Core
         }
 
         /// <summary>Шаг установки: UK в setting.ini; нет файла — подсказка в MenuMessage.</summary>
-        private void InstallMenu()
+        private void InstallMenu(bool fresh)
         {
-            MenuMessage = SetMenuRussian() == MenuFix.NoIni ? MenuNoIniText : null;
+            MenuMessage = SetMenuRussian(fresh) == MenuFix.NoIni ? MenuNoIniText : null;
         }
 
         /// <summary>Вернуть SystemLanguage, если его ставил лаунчер и игрок его потом не менял. Бэкап после этого удаляется.</summary>

@@ -549,6 +549,78 @@ namespace ACZRuLauncher.Tests
             }
         }
 
+        /// <summary>Игру переносили и вернули в прежнюю папку, а язык меню за это время сменился.</summary>
+        [Fact]
+        public void GameMovedAndBack_LanguageIsTheLastOne()
+        {
+            var w = Make();
+            string root = Path.GetDirectoryName(w.Game)!, data = Path.Combine(root, "backups"), home = w.Game, away = Path.Combine(root, "Другая папка");
+            string Ini() => MenuLanguage.IniPath(w.Game);
+            TranslationInstaller Open() { var i = w.Installer(); i.OtherBackups = data; i.Inspect(); return i; }
+            void Move(string to) { Directory.Move(w.Game, to); w.Game = to; w.Backup = Path.Combine(data, to == home ? "1111" : "2222"); }
+            w.Backup = Path.Combine(data, "1111");
+            WriteIni(w, "SystemLanguage=DE\r\n");
+            Open().Install(NoProgress, CancellationToken.None);
+            // унесли с переводом, там сняли, вернули с языком FR
+            Move(away);
+            Open().Remove(NoProgress, CancellationToken.None);
+            Assert.Equal("DE", MenuLanguage.Read(Ini()));
+            MenuLanguage.Write(Ini(), "FR");
+            Move(home);
+            Open().Install(NoProgress, CancellationToken.None);
+            // унесли и вернули, не снимая
+            Move(away); Open(); Move(home); Open();
+            Assert.Equal(Overall.Installed, Open().Inspect().Overall);
+            Open().Remove(NoProgress, CancellationToken.None);
+            Assert.Equal("FR", MenuLanguage.Read(Ini()));
+            AssertOriginal(w);
+        }
+
+        /// <summary>Игру с переводом удалили и поставили заново в ту же папку: прежний язык от старой игры не нужен.</summary>
+        [Fact]
+        public void GameReinstalled_OldLanguageRecordIsNotTrusted()
+        {
+            var w = Make();
+            WriteIni(w, "SystemLanguage=DE\r\n");
+            w.Installer().Install(NoProgress, CancellationToken.None);
+            File.WriteAllBytes(w.A, w.OrigA); File.WriteAllBytes(w.D, w.OrigD);
+            WriteIni(w, "SystemLanguage=FR\r\n");
+            w.Installer().Install(NoProgress, CancellationToken.None);
+            w.Installer().Remove(NoProgress, CancellationToken.None);
+            Assert.Equal("FR", MenuLanguage.Read(MenuLanguage.IniPath(w.Game)));
+            // а после «Проверить целостность» в Steam в файле всё ещё наш UK, и запись верна
+            w.Installer().Install(NoProgress, CancellationToken.None);
+            File.WriteAllBytes(w.A, w.OrigA); File.WriteAllBytes(w.D, w.OrigD);
+            w.Installer().Install(NoProgress, CancellationToken.None);
+            w.Installer().Remove(NoProgress, CancellationToken.None);
+            Assert.Equal("FR", MenuLanguage.Read(MenuLanguage.IniPath(w.Game)));
+        }
+
+        /// <summary>Игру скопировали: у обеих копий перевод и язык возвращаются как были.</summary>
+        [Fact]
+        public void GameCopied_BothKeepTheirRecords()
+        {
+            var w = Make();
+            string root = Path.GetDirectoryName(w.Game)!, data = Path.Combine(root, "backups"), home = w.Game, copy = Path.Combine(root, "Копия");
+            WriteIni(w, "SystemLanguage=DE\r\n");
+            w.Backup = Path.Combine(data, "1111");
+            w.Installer().Install(NoProgress, CancellationToken.None);
+            foreach (var f in Directory.GetFiles(home, "*", SearchOption.AllDirectories))
+            {
+                var to = copy + f.Substring(home.Length);
+                Directory.CreateDirectory(Path.GetDirectoryName(to)!); File.Copy(f, to);
+            }
+            foreach (var (game, backup) in new[] { (copy, "2222"), (home, "1111") })
+            {
+                w.Game = game; w.Backup = Path.Combine(data, backup);
+                var inst = w.Installer(); inst.OtherBackups = data;
+                Assert.Equal(Overall.Installed, inst.Inspect().Overall);
+                inst.Remove(NoProgress, CancellationToken.None);
+                AssertOriginal(w);
+                Assert.Equal("DE", MenuLanguage.Read(MenuLanguage.IniPath(game)));
+            }
+        }
+
         [Fact]
         public void ForeignFile_OtherBackupsDoNotMakeItOurs()
         {
