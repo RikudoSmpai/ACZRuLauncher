@@ -11,9 +11,13 @@ namespace ACZRuLauncher
             // --backup-dir <папка>: журнал и все данные лаунчера тоже туда, настоящая папка не трогается
             for (int i = 0; i < args.Length - 1; i++)
                 if (args[i] == "--backup-dir") ACZRuLauncher.Core.AppData.Root = System.IO.Path.GetFullPath(args[i + 1].Trim('"', '\''));
-            // --updated-from <старый exe>: мы — свежескачанная версия, убираем старый файл
+            // --updated-from <старый exe> [--started <событие>]: мы — свежескачанная версия. Старый файл убираем, только когда открылись
             for (int i = 0; i < args.Length - 1; i++)
-                if (args[i] == ACZRuLauncher.Core.SelfUpdate.UpdatedFromArg) ACZRuLauncher.Core.SelfUpdate.CleanupOld(args[i + 1].Trim('"', '\''));
+            {
+                if (args[i] == ACZRuLauncher.Core.SelfUpdate.UpdatedFromArg) _oldExe = args[i + 1].Trim('"', '\'');
+                if (args[i] == ACZRuLauncher.Core.SelfUpdate.StartedArg) _startedEvent = args[i + 1];
+            }
+            if (Array.Exists(args, a => a.StartsWith("--selftest", StringComparison.Ordinal))) Started().Wait();
             // --selftest <ACZero> [--pack <zip|папка>] [--backup-dir <папка>]: установить → проверить → удалить → проверить, без окна
             for (int i = 0; i < args.Length - 1; i++)
                 if (args[i] == "--selftest") return SelfTest.Run(args, args[i + 1].Trim('"', '\''), SelfTest.Mode.Full);
@@ -43,6 +47,22 @@ namespace ACZRuLauncher
                 catch { }
                 return 1;
             }
+        }
+
+        private static string? _oldExe, _startedEvent;
+
+        /// <summary>Окно открылось (или пошёл прогон без окна): прежний exe об этом ждёт и закрывается, после него убираем файл.</summary>
+        internal static System.Threading.Tasks.Task Started()
+        {
+            ACZRuLauncher.Core.SelfUpdate.ReportStarted(_startedEvent);
+            var old = _oldExe;
+            var args = Environment.GetCommandLineArgs();
+            bool show = Array.IndexOf(args, "--shot") >= 0 || Array.IndexOf(args, "--demo") >= 0;      // показ на диск не ходит
+            return System.Threading.Tasks.Task.Run(() =>
+            {
+                if (old != null) ACZRuLauncher.Core.SelfUpdate.CleanupOld(old);
+                if (!show) ACZRuLauncher.Core.SelfUpdate.CleanStaging();          // окно закрыли посреди закачки — недокачанное осталось
+            });
         }
 
         public static AppBuilder BuildAvaloniaApp()

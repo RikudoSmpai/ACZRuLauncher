@@ -1,0 +1,220 @@
+using System;
+using System.CodeDom.Compiler;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using ACZRuLauncher.Core;
+using Xunit;
+
+namespace ACZRuLauncher.Tests
+{
+    /// <summary>Обновление лаунчера: сервер замолчал или оборвал связь, отмена, мало места, новый exe не запускается.
+    /// Сервер свой, на этом же компьютере; вместо лаунчера — маленькие exe.</summary>
+    public class UpdateTests
+    {
+        /// <summary>Отдаёт файлы. stopAt — после стольких байт файла замолчать (hang) или оборвать связь.</summary>
+        private sealed class Server : IDisposable
+        {
+            private readonly TcpListener _l = new TcpListener(IPAddress.Loopback, 0);
+            private readonly List<TcpClient> _open = new List<TcpClient>();
+            public readonly Dictionary<string, byte[]> Files = new Dictionary<string, byte[]>();
+            public int StopAt = int.MaxValue;
+            public bool Hang;
+            public string Url => "http://127.0.0.1:" + ((IPEndPoint)_l.LocalEndpoint).Port + "/";
+
+            public Server() { _l.Start(); Task.Run(Accept); }
+
+            private async Task Accept()
+            {
+                while (true)
+                {
+                    TcpClient c;
+                    try { c = await _l.AcceptTcpClientAsync(); } catch { return; }
+                    _ = Task.Run(() => Serve(c));
+                }
+            }
+
+            private void Serve(TcpClient c)
+            {
+                try
+                {
+                    var s = c.GetStream();
+                    var r = new StreamReader(s);
+                    var name = (r.ReadLine() ?? "").Split(' ')[1].Trim('/');
+                    while (!string.IsNullOrEmpty(r.ReadLine())) { }
+                    var data = Files[name];
+                    var head = Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Length: {data.Length}\r\nConnection: close\r\n\r\n");
+                    s.Write(head, 0, head.Length);
+                    int n = name.EndsWith(".exe") ? Math.Min(StopAt, data.Length) : data.Length;
+                    for (int at = 0; at < n; at += 250000) { if (at > 0 && n < data.Length) Thread.Sleep(50); s.Write(data, at, Math.Min(250000, n - at)); }
+                    s.Flush();
+                    if (n < data.Length && Hang) { lock (_open) _open.Add(c); return; }
+                    c.Close();
+                }
+                catch { c.Close(); }
+            }
+
+            public void Dispose() { _l.Stop(); lock (_open) foreach (var c in _open) c.Close(); }
+        }
+
+        private sealed class Desk : IDisposable
+        {
+            public readonly Server Web = new Server();
+            public readonly string Exe = Path.Combine(TestDir.New(), "ACZRuLauncher.exe");
+            public Desk(byte[] next)
+            {
+                File.WriteAllText(Exe, "прежний");
+                Web.Files["ACZRuLauncher.exe"] = next;
+                Web.Files["sha"] = Encoding.ASCII.GetBytes(Synthetic.Sha(next) + "  ACZRuLauncher.exe");
+                Web.Files["latest.json"] = Encoding.UTF8.GetBytes("{\"tag_name\":\"acz-v9.0.0\",\"assets\":[" +
+                    $"{{\"name\":\"ACZRuLauncher.exe\",\"browser_download_url\":\"{Web.Url}ACZRuLauncher.exe\",\"size\":{next.Length}}}," +
+                    $"{{\"name\":\"ACZRuLauncher.exe.sha256\",\"browser_download_url\":\"{Web.Url}sha\",\"size\":80}}]}}");
+            }
+            public Task<ReleaseInfo?> Latest() => Updates.FetchLatestAsync(Web.Url + "latest.json", CancellationToken.None);
+            public void Dispose() { Web.Dispose(); SelfUpdate.DiskFree = TranslationInstaller.DefaultDiskFree; }
+        }
+
+        private static readonly IProgress<InstallProgress> None = new Progress<InstallProgress>(_ => { });
+        private static string[] Staged => Directory.Exists(SelfUpdate.StagingDir) ? Directory.GetFiles(SelfUpdate.StagingDir) : new string[0];
+
+        [Fact]
+        public async Task Download_Whole_IsVerified_BadSumIsRefused()
+        {
+            using var d = new Desk(Synthetic.Noise(1, 3000000));
+            var r = (await d.Latest())!;
+            var staged = await Updates.DownloadVerifiedAsync(r, d.Exe, None, CancellationToken.None);
+            Assert.Equal(d.Web.Files["ACZRuLauncher.exe"], File.ReadAllBytes(staged));
+            d.Web.Files["sha"] = Encoding.ASCII.GetBytes(new string('0', 64));
+            Assert.Contains("sha256", (await Assert.ThrowsAsync<UpdateException>(() => Updates.DownloadVerifiedAsync(r, d.Exe, None, CancellationToken.None))).Message);
+            Assert.Empty(Staged);
+        }
+
+        [Fact]
+        public async Task ServerSilentOrGone_ErrorInsteadOfHanging()
+        {
+            using var d = new Desk(Synthetic.Noise(2, 3000000));
+            var r = (await d.Latest())!;
+            d.Web.StopAt = 1000000;
+            foreach (var hang in new[] { true, false })
+            {
+                d.Web.Hang = hang;
+                var load = Updates.DownloadVerifiedAsync(r, d.Exe, None, CancellationToken.None, stallMs: 700);
+                Assert.Same(load, await Task.WhenAny(load, Task.Delay(15000)));
+                Assert.Contains("загрузка прервалась", (await Assert.ThrowsAsync<UpdateException>(() => load)).Message);
+                Assert.Empty(Staged);                                             // недокачанное не занимает место
+            }
+        }
+
+        [Fact]
+        public async Task NoRoom_RefusedBeforeDownload()
+        {
+            using var d = new Desk(Synthetic.Noise(3, 1000));
+            var r = (await d.Latest())!;
+            r.Exe!.Size = 200L << 20;
+            string own = Path.GetPathRoot(d.Exe), other = own.StartsWith("Q", StringComparison.OrdinalIgnoreCase) ? @"R:\" : @"Q:\";
+            SelfUpdate.DiskFree = disk => 100L << 20;
+            var ex = await Assert.ThrowsAsync<UpdateException>(() => Updates.DownloadVerifiedAsync(r, d.Exe, None, CancellationToken.None));
+            Assert.Contains("мало места на диске " + own.TrimEnd('\\'), ex.Message);
+            var asked = new List<string>();
+            SelfUpdate.DiskFree = disk => { asked.Add(disk); return 300L << 20; };
+            SelfUpdate.EnsureRoom(r.Exe.Size, d.Exe);
+            Assert.Single(asked);                                                 // диск один — спрашиваем раз
+            Assert.Empty(Staged);
+            Assert.False(File.Exists(d.Exe + SelfUpdate.NewSuffix));
+            Assert.Equal("прежний", File.ReadAllText(d.Exe));
+            // лаунчер на другом диске: место нужно на обоих
+            var root = AppData.Root;
+            try
+            {
+                AppData.Root = other + "данные"; asked.Clear();
+                SelfUpdate.DiskFree = disk => { asked.Add(disk); return disk.StartsWith(other, StringComparison.OrdinalIgnoreCase) ? 300L << 20 : 100L << 20; };
+                Assert.Contains("диске " + own.TrimEnd('\\'), Assert.Throws<UpdateException>(() => SelfUpdate.EnsureRoom(r.Exe.Size, d.Exe)).Message);
+                Assert.Equal(2, asked.Count);
+            }
+            finally { AppData.Root = root; }
+        }
+
+        [Fact]
+        public async Task Window_CancelAndStall_LauncherWorksAgain()
+        {
+            using var d = new Desk(Synthetic.Noise(4, 3000000));
+            d.Web.StopAt = 1000000; d.Web.Hang = true;
+            var w = InstallerTests.Make();
+            var vm = new MainViewModel(d.Exe, w.PackDir, d.Web.Url + "latest.json", false, w.Game);
+            await WindowGuardTests.Idle(vm);
+            await vm.CheckUpdatesAsync(silent: false);
+            Assert.True(vm.UpdateDot && vm.AboutOpen && !vm.CancelVisible);
+
+            var run = vm.UpdateActionAsync();
+            for (int i = 0; i < 100 && vm.ProgressFraction < .1; i++) await Task.Delay(50);
+            Assert.True(vm.CancelVisible && vm.IsInstalling && !vm.AboutOpen && vm.ProgressFraction > .1);
+            Assert.True(vm.MayClose());                                           // закачку бросить можно
+            vm.CancelDownload();
+            Assert.Same(run, await Task.WhenAny(run, Task.Delay(5000)));
+            Assert.Equal("Загрузка отменена.", vm.UpdateStatus);
+            Assert.True(vm.IsInstall && vm.UpdateActionEnabled && vm.AboutOpen && !vm.CancelVisible);
+
+            vm.StallMs = 700;
+            await vm.UpdateActionAsync();
+            Assert.Contains("загрузка прервалась", vm.UpdateStatus);
+            Assert.True(vm.IsInstall && vm.UpdateActionEnabled && vm.MayClose());
+            Assert.Empty(Staged);
+            Assert.Equal("прежний", File.ReadAllText(d.Exe));
+        }
+
+    }
+
+    /// <summary>Подмена exe. Отдельным классом: xUnit гоняет классы одновременно.</summary>
+    public class SwapTests
+    {
+        /// <summary>Маленький exe вместо лаунчера: body — что он делает, a — его ключи.</summary>
+        private static byte[] Program(string body)
+        {
+            using var c = CodeDomProvider.CreateProvider("CSharp");
+            var o = new CompilerParameters { GenerateExecutable = true, OutputAssembly = Path.Combine(TestDir.New(), "x.exe"), CompilerOptions = "/target:winexe" };
+            o.ReferencedAssemblies.Add("System.dll"); o.ReferencedAssemblies.Add("System.Core.dll");
+            var r = c.CompileAssemblyFromSource(o, "using System; using System.Threading; class P { static int Main(string[] a) { " +
+                "var e = a[Array.IndexOf(a, \"--started\") + 1]; " + body + " } }");
+            Assert.Empty(r.Errors.Cast<CompilerError>().Select(x => x.ErrorText));
+            return File.ReadAllBytes(o.OutputAssembly);
+        }
+
+        [Fact]
+        public void NewExe_DoesNotStart_OldOneComesBack()
+        {
+            var exe = Path.Combine(TestDir.New(), "ACZRuLauncher.exe");
+            foreach (var next in new[] { Encoding.ASCII.GetBytes("не программа"), Program("return 3;"), Program("Thread.Sleep(60000); return 0;") })
+            {
+                File.WriteAllText(exe, "прежний");
+                var staged = Path.Combine(TestDir.New(), "новый.exe"); File.WriteAllBytes(staged, next);
+                Assert.Contains("Прежняя на месте", Assert.Throws<UpdateException>(() => SelfUpdate.SwapAndStart(exe, staged, "", waitMs: 1500)).Message);
+                Assert.Equal("прежний", File.ReadAllText(exe));
+                Assert.Equal(new[] { exe }, Directory.GetFiles(Path.GetDirectoryName(exe)!));
+                Assert.False(File.Exists(staged));
+            }
+            // антивирус унёс новый файл
+            File.Move(exe, exe + SelfUpdate.OldSuffix);
+            SelfUpdate.Restore(exe);
+            Assert.Equal("прежний", File.ReadAllText(exe));
+        }
+
+        [Fact]
+        public void NewExe_Opened_OldOneIsLeftForIt()
+        {
+            var exe = Path.Combine(TestDir.New(), "ACZRuLauncher.exe");
+            File.WriteAllText(exe, "прежний"); File.WriteAllText(exe + SelfUpdate.OldSuffix, "позапрошлый");
+            var next = Program("Thread.Sleep(300); EventWaitHandle.OpenExisting(e).Set(); Thread.Sleep(500); return Array.IndexOf(a, \"--updated-from\") == 0 ? 0 : 1;");
+            var staged = Path.Combine(TestDir.New(), "новый.exe"); File.WriteAllBytes(staged, next);
+            SelfUpdate.SwapAndStart(exe, staged, "", waitMs: 15000);
+            Assert.Equal(next, File.ReadAllBytes(exe));
+            Assert.Equal("прежний", File.ReadAllText(exe + SelfUpdate.OldSuffix));
+            SelfUpdate.CleanupOld(exe + SelfUpdate.OldSuffix);
+            Assert.False(File.Exists(exe + SelfUpdate.OldSuffix));
+        }
+    }
+}

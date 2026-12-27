@@ -390,7 +390,7 @@ namespace ACZRuLauncher
             if (pathOpen) demo = demo.Substring(0, demo.Length - "-path".Length);
             _refreshGen++;
             _installer = null;
-            WriteDone();
+            WriteDone(); SetDownload(null);
             _suppressPath = true;
             GamePath = @"D:\SteamLibrary\steamapps\common\ACE COMBAT ZERO THE BELKAN WAR (Steam Version)\ACZero";
             _suppressPath = false;
@@ -407,6 +407,9 @@ namespace ACZRuLauncher
                 case "installing":
                     Phase = Phase.Installing; ProgressStatus = "Записываю a.arc…"; ProgressFraction = 0.67;
                     ProgressSource = "Пакет перевода внутри лаунчера → a.arc, d.arc"; break;
+                case "downloading":
+                    Phase = Phase.Installing; ProgressStatus = "Скачиваю версию 1.1.0…"; ProgressFraction = 0.38; ProgressSource = _channel.ProgressSource;
+                    SetDownload(new CancellationTokenSource()); break;
                 case "closing":
                     Phase = Phase.Installing; ProgressStatus = "Записываю a.arc…"; ProgressFraction = 0.67; _busyText = WritingText;
                     ProgressSource = "Пакет перевода внутри лаунчера → a.arc, d.arc"; break;
@@ -497,47 +500,51 @@ namespace ACZRuLauncher
             if (IsBusy || _updateBusy) return;
             _updateBusy = true; Raise(nameof(UpdateActionEnabled));
             var prevPhase = Phase;
-            var cts = new CancellationTokenSource();
+            AboutOpen = false;                                                    // полоса загрузки и «Отмена» — в основном окне
             Phase = Phase.Installing;
             ProgressSource = _channel.ProgressSource;
             ProgressStatus = $"Скачиваю версию {latest.Version}…"; ProgressFraction = 0;
+            var cancel = new CancellationTokenSource();
             try
             {
-                var staged = Path.Combine(SelfUpdate.StagingDir, $"ACZRuLauncher-{latest.Version}.exe");
-                var p = new Progress<double>(f => ProgressFraction = f);
-                await Updates.DownloadAsync(latest.Exe.Url, staged, latest.Exe.Size, p, cts.Token);
-                if (latest.Exe.Size > 0 && new FileInfo(staged).Length != latest.Exe.Size)
-                    throw new IOException("размер скачанного файла не совпадает");
-                if (latest.ExeSha == null) throw new IOException("в релизе нет ACZRuLauncher.exe.sha256");
-                ProgressStatus = "Сверяю контрольную сумму…";
-                var expected = Updates.ParseShaText(await Updates.FetchTextAsync(latest.ExeSha.Url, cts.Token));
-                var actual = Updates.Sha256File(staged);
-                if (expected == null || !string.Equals(expected, actual, StringComparison.OrdinalIgnoreCase))
-                    throw new IOException("sha256 не совпадает с опубликованным");
+                var p = new Progress<InstallProgress>(x => { ProgressStatus = x.Status; ProgressFraction = x.Fraction; });
+                SetDownload(cancel);
+                string staged;
+                try { staged = await Task.Run(() => Updates.DownloadVerifiedAsync(latest, _exePath, p, cancel.Token, StallMs)); }
+                finally { SetDownload(null); }                                    // подмену файла уже не прервать
+                _busyText = "Дождитесь конца обновления, лаунчер перезапустится сам.";
                 ProgressStatus = "Перезапуск…"; ProgressFraction = 1;
-                await Task.Delay(300);
-                SelfUpdate.SwapAndStart(_exePath, staged, "");
+                await Task.Run(() => SelfUpdate.SwapAndStart(_exePath, staged, ""));
+                WriteDone();
                 RequestClose?.Invoke();
                 return;
             }
             catch (Exception ex)
             {
-                UpdateStatus = "Обновление не удалось: " + Short(ex);
-                AboutOpen = true;
+                InstallLog.Write("обновление лаунчера: " + ex.Message);
+                UpdateStatus = cancel.IsCancellationRequested ? "Загрузка отменена." : "Обновление не удалось: " + Short(ex);
             }
-            finally
-            {
-                _updateBusy = false; Raise(nameof(UpdateActionEnabled));
-            }
+            WriteDone();
+            _updateBusy = false; Raise(nameof(UpdateActionEnabled));
             Phase = prevPhase;
             await RefreshAsync();
+            AboutOpen = true;
         }
+
+        private CancellationTokenSource? _download;
+        private void SetDownload(CancellationTokenSource? c) { _download = c; Raise(nameof(CancelVisible)); }
+        /// <summary>«Отмена» рядом с полосой: пока новая версия скачивается.</summary>
+        public bool CancelVisible => _download != null;
+        public void CancelDownload() => _download?.Cancel();
+        /// <summary>Сколько ждать замолчавший сервер (тесты ставят меньше).</summary>
+        internal int StallMs = Updates.StallMs;
 
         private string Short(Exception ex)
         {
             var e = ex is AggregateException a && a.InnerException != null ? a.InnerException : ex;
             if (e is System.Net.Http.HttpRequestException || e is System.Net.WebException) return _channel.NoConnectionText;
-            if (e is TaskCanceledException) return "истекло время ожидания.";
+            if (e is OperationCanceledException) return "истекло время ожидания.";
+            if (e is UnauthorizedAccessException) return "нет прав на запись в папку лаунчера.";
             return e.Message;
         }
 

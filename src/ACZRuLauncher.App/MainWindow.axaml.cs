@@ -36,6 +36,7 @@ namespace ACZRuLauncher
             if (demo != null) _vm.ApplyDemo(demo);
             _vm.RequestClose += () => Avalonia.Threading.Dispatcher.UIThread.Post(Close);
             DataContext = _vm;
+            Opened += (_, _) => Program.Started();
             Closing += (_, e) => { if (!_vm.MayClose()) e.Cancel = true; };       // крестик, Alt+F4, панель задач, выключение Windows
 
             // --shot <png>: окно рендерит себя в файл и закрывается (проверка вида без захвата экрана)
@@ -86,6 +87,7 @@ namespace ACZRuLauncher
         private void About_Click(object? sender, RoutedEventArgs e) { _vm.InfoOpen = false; _vm.AboutOpen = !_vm.AboutOpen; }
         private void AboutClose_Click(object? sender, RoutedEventArgs e) => _vm.AboutOpen = false;
         private void Repo_Click(object? sender, RoutedEventArgs e) => OpenUrl(_vm.RepoUrl);
+        private void Cancel_Click(object? sender, RoutedEventArgs e) => _vm.CancelDownload();
         private async void UpdateAction_Click(object? sender, RoutedEventArgs e) => await _vm.UpdateActionAsync();
 
         private static void OpenUrl(string url)
