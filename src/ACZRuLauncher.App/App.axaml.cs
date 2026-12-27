@@ -12,8 +12,9 @@ namespace ACZRuLauncher
         {
             if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
             {
-                desktop.MainWindow = new MainWindow();
-                desktop.Exit += (_, e) => Program.Quit(e.ApplicationExitCode);
+                var window = new MainWindow();
+                desktop.MainWindow = window;
+                desktop.Exit += (_, e) => { if (window.Drawn) Program.Worked(); Program.Quit(e.ApplicationExitCode); };
             }
             base.OnFrameworkInitializationCompleted();
         }

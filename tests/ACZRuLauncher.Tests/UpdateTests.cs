@@ -87,7 +87,13 @@ namespace ACZRuLauncher.Tests
         {
             using var d = new Desk(Synthetic.Noise(1, 3000000));
             var r = (await d.Latest())!;
-            var staged = await Updates.DownloadVerifiedAsync(r, d.Exe, None, CancellationToken.None);
+            var flushed = new List<string>();
+            void Note(string p) { lock (flushed) flushed.Add(p); }
+            SafeFile.Flushed += Note;
+            string staged;
+            try { staged = await Updates.DownloadVerifiedAsync(r, d.Exe, None, CancellationToken.None); }
+            finally { SafeFile.Flushed -= Note; }
+            Assert.Contains(staged + ".part", flushed);                           // на диске раньше, чем получил своё имя
             Assert.Equal(d.Web.Files["ACZRuLauncher.exe"], File.ReadAllBytes(staged));
             d.Web.Files["sha"] = Encoding.ASCII.GetBytes(new string('0', 64));
             Assert.Contains("sha256", (await Assert.ThrowsAsync<UpdateException>(() => Updates.DownloadVerifiedAsync(r, d.Exe, None, CancellationToken.None))).Message);
@@ -197,6 +203,12 @@ namespace ACZRuLauncher.Tests
                 Assert.Equal(new[] { exe }, Directory.GetFiles(Path.GetDirectoryName(exe)!));
                 Assert.False(File.Exists(staged));
             }
+            // прежний был «только чтение» и возвращается таким же
+            File.SetAttributes(exe, FileAttributes.ReadOnly);
+            var bad = Path.Combine(TestDir.New(), "новый.exe"); File.WriteAllBytes(bad, Program("return 3;"));
+            Assert.Throws<UpdateException>(() => SelfUpdate.SwapAndStart(exe, bad, "", waitMs: 1500));
+            Assert.Equal("прежний", File.ReadAllText(exe));
+            File.SetAttributes(exe, FileAttributes.Normal);
             // антивирус унёс новый файл
             File.Move(exe, exe + SelfUpdate.OldSuffix);
             SelfUpdate.Restore(exe);
@@ -210,11 +222,67 @@ namespace ACZRuLauncher.Tests
             File.WriteAllText(exe, "прежний"); File.WriteAllText(exe + SelfUpdate.OldSuffix, "позапрошлый");
             var next = Program("Thread.Sleep(300); EventWaitHandle.OpenExisting(e).Set(); Thread.Sleep(500); return Array.IndexOf(a, \"--updated-from\") == 0 ? 0 : 1;");
             var staged = Path.Combine(TestDir.New(), "новый.exe"); File.WriteAllBytes(staged, next);
-            SelfUpdate.SwapAndStart(exe, staged, "", waitMs: 15000);
+            string? atFlush = null;
+            void Note(string p) { if (p == exe + SelfUpdate.NewSuffix) atFlush = File.ReadAllText(exe) + "+" + File.ReadAllText(exe + SelfUpdate.OldSuffix); }
+            SafeFile.Flushed += Note;
+            try { SelfUpdate.SwapAndStart(exe, staged, "", waitMs: 15000); }
+            finally { SafeFile.Flushed -= Note; }
+            Assert.Equal("прежний+позапрошлый", atFlush);                         // новый уже на диске, а прежние ещё на месте
             Assert.Equal(next, File.ReadAllBytes(exe));
             Assert.Equal("прежний", File.ReadAllText(exe + SelfUpdate.OldSuffix));
-            SelfUpdate.CleanupOld(exe + SelfUpdate.OldSuffix);
-            Assert.False(File.Exists(exe + SelfUpdate.OldSuffix));
+        }
+
+        [Fact]
+        public void OldExe_StaysUntilNewOneHasWorkedOnce()
+        {
+            string exe = Path.Combine(TestDir.New(), "ACZRuLauncher.exe"), old = exe + SelfUpdate.OldSuffix, fresh = exe + SelfUpdate.NewSuffix;
+            void Launch(bool works)
+            {
+                bool before = SelfUpdate.WorkedBefore(exe);
+                SelfUpdate.CleanupAtStart(exe, before);
+                if (works) SelfUpdate.MarkWorked(exe);
+            }
+            for (int version = 1; version <= 2; version++)                        // второй раз — «только чтение» и та же папка
+            {
+                File.WriteAllText(exe, "новый " + version); File.WriteAllText(old, "прежний"); File.WriteAllText(fresh, "обрывок");
+                if (version == 2) foreach (var p in new[] { exe, old, fresh }) File.SetAttributes(p, FileAttributes.ReadOnly);
+                Launch(works: false);                                             // упал на отрисовке
+                Assert.False(File.Exists(fresh));                                 // обрывок не нужен никому
+                Launch(works: false);
+                Launch(works: true);
+                Assert.Equal("прежний", File.ReadAllText(old));                   // отработал только что, удалит следующий запуск
+                Launch(works: true);
+                Assert.False(File.Exists(old));
+                Assert.True(File.Exists(exe));
+                File.SetAttributes(exe, FileAttributes.Normal);
+            }
+        }
+
+        [Fact]
+        public void ReadOnlyExe_UpdatesAgainAndAgain()
+        {
+            var exe = Path.Combine(TestDir.New(), "ACZRuLauncher.exe");
+            File.WriteAllText(exe, "прежний");
+            var next = Program("EventWaitHandle.OpenExisting(e).Set(); return 0;");
+            for (int i = 0; i < 3; i++)
+            {
+                File.SetAttributes(exe, FileAttributes.ReadOnly);
+                var staged = Path.Combine(TestDir.New(), "новый.exe"); File.WriteAllBytes(staged, next);
+                SelfUpdate.SwapAndStart(exe, staged, "", waitMs: 15000);
+            }
+            Assert.Equal(next, File.ReadAllBytes(exe));
+        }
+
+        [Fact]
+        public void WhileSwapping_OtherWindowDoesNotCleanUp()
+        {
+            var exe = Path.Combine(TestDir.New(), "ACZRuLauncher.exe");
+            File.WriteAllText(exe, "прежний"); File.WriteAllText(exe + SelfUpdate.NewSuffix, "новый");
+            void Other(Action a) { var t = new Thread(() => a()); t.Start(); t.Join(); }
+            GameLock.Try(exe, () => Other(() => SelfUpdate.CleanupAtStart(exe, true)));
+            Assert.True(File.Exists(exe + SelfUpdate.NewSuffix));
+            Other(() => SelfUpdate.CleanupAtStart(exe, true));
+            Assert.False(File.Exists(exe + SelfUpdate.NewSuffix));
         }
     }
 }

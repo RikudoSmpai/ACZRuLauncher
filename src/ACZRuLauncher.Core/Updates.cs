@@ -191,9 +191,9 @@ namespace ACZRuLauncher.Core
                     if (sw.ElapsedMilliseconds > 60) { progress.Report(total > 0 ? (double)done / total : 0); sw.Restart(); }
                 }
                 if (total > 0 && done < total) throw new UpdateException(LostText);
+                SafeFile.Flush(dst);
             }
-            if (File.Exists(dest)) File.Delete(dest);
-            File.Move(tmp, dest);
+            SafeFile.Move(tmp, dest);
             progress.Report(1);
         }
 
@@ -289,19 +289,29 @@ namespace ACZRuLauncher.Core
 
         /// <summary>staged → рядом с exe как .new; current → .old; .new → current; запуск нового. Сама подмена — два переименования
         /// на одном диске. Новый exe должен сообщить, что открылся; промолчал, упал или не запустился — прежний возвращается на
-        /// место. После удачи вызвавший закрывается. Может идти минуты: окно зовёт из фона.</summary>
+        /// место. После удачи вызвавший закрывается. Может идти минуты: окно зовёт из фона.
+        /// Питание могут отключить в любой миг, поэтому прежний exe уходит с места, только когда новый целиком на диске.</summary>
         public static void SwapAndStart(string currentExe, string stagedExe, string extraArgs, int waitMs = StartMs)
+        {
+            // пока идёт подмена, другое окно не убирает .old и .new
+            if (!GameLock.Try(currentExe, () => DoSwap(currentExe, stagedExe, extraArgs, waitMs))) throw new UpdateException(OtherWindowText);
+        }
+
+        private const string OtherWindowText = "открыто ещё одно окно лаунчера. Закройте его и повторите.";
+
+        private static void DoSwap(string currentExe, string stagedExe, string extraArgs, int waitMs)
         {
             var old = currentExe + OldSuffix;
             var fresh = currentExe + NewSuffix;
             try
             {
-                if (File.Exists(fresh)) File.Delete(fresh);
-                if (Disk(stagedExe) == Disk(currentExe)) File.Move(stagedExe, fresh); else File.Copy(stagedExe, fresh);
-                try { Retry(3000, () => File.Delete(old)); }
-                catch (Exception ex) { throw new UpdateException("открыто ещё одно окно лаунчера. Закройте его и повторите.", ex); }
-                File.Move(currentExe, old);
-                try { Retry(3000, () => File.Move(fresh, currentExe)); }
+                Delete(fresh);
+                SafeFile.Move(stagedExe, fresh);                                  // другой диск — это копия, и её тоже надо сбросить
+                Retry(10000, () => SafeFile.Flush(fresh));
+                try { Retry(3000, () => Delete(old)); }
+                catch (Exception ex) { throw new UpdateException(OtherWindowText, ex); }
+                SafeFile.Move(currentExe, old);
+                try { Retry(3000, () => SafeFile.Move(fresh, currentExe)); }
                 catch { Restore(currentExe); throw; }
             }
             catch { TryDelete(fresh); throw; }
@@ -346,8 +356,8 @@ namespace ACZRuLauncher.Core
             {
                 Retry(10000, () =>
                 {
-                    if (File.Exists(currentExe)) File.Delete(currentExe);
-                    File.Move(old, currentExe);
+                    Delete(currentExe);
+                    SafeFile.Move(old, currentExe);
                 });
             }
             catch (Exception ex)
@@ -365,12 +375,37 @@ namespace ACZRuLauncher.Core
             catch (Exception ex) { InstallLog.Write("не сообщил о запуске: " + ex.Message); }
         }
 
-        /// <summary>Новый exe открылся и убирает прежний (тот ещё секунду-другую может быть занят).</summary>
-        public static void CleanupOld(string oldPath)
+        private static string WorkedPath => Path.Combine(AppData.Root, "worked.txt");
+
+        /// <summary>Один и тот же файл лаунчера на одном и том же месте.</summary>
+        private static string Identity(string exe)
         {
-            try { Retry(10000, () => File.Delete(oldPath)); }
-            catch (Exception ex) { InstallLog.Write("прежний лаунчер не удалён: " + ex.Message); }
+            var f = new FileInfo(exe);
+            return $"{f.FullName.ToLowerInvariant()}|{f.Length}|{f.LastWriteTimeUtc.Ticks}";
         }
+
+        /// <summary>Этот exe нормально отработал: в следующий запуск прежний можно удалить. Нет прежнего — запоминать нечего.</summary>
+        public static void MarkWorked(string exe)
+        {
+            try { if (File.Exists(exe + OldSuffix)) SafeFile.Write(WorkedPath, Encoding.UTF8.GetBytes(Identity(exe))); }
+            catch (Exception ex) { InstallLog.Write("не отметил удачный запуск: " + ex.Message); }
+        }
+
+        /// <summary>Отработал ли этот exe хоть раз раньше.</summary>
+        public static bool WorkedBefore(string exe)
+        {
+            try { return File.Exists(WorkedPath) && File.ReadAllText(WorkedPath) == Identity(exe); } catch { return false; }
+        }
+
+        /// <summary>Уборка при запуске: недокачанное, .new от оборванной подмены и прежний exe, если этот уже отработал раньше.
+        /// Идёт подмена из другого окна — не мешаем ей, уберём в другой раз.</summary>
+        public static void CleanupAtStart(string exe, bool workedBefore) => GameLock.Try(exe, () =>
+        {
+            foreach (var p in workedBefore ? new[] { exe + NewSuffix, exe + OldSuffix } : new[] { exe + NewSuffix })
+                try { Retry(3000, () => Delete(p)); }
+                catch (Exception ex) { InstallLog.Write($"{Path.GetFileName(p)} не удалён: {ex.Message}"); }
+            CleanStaging();
+        });
 
         /// <summary>Файл бывает занят недолго: закрывается прежний лаунчер, смотрит антивирус.</summary>
         private static void Retry(int patienceMs, Action action)
@@ -382,6 +417,15 @@ namespace ACZRuLauncher.Core
             }
         }
 
-        private static void TryDelete(string p) { try { File.Delete(p); } catch { } }
+        /// <summary>Удалить и с атрибутом «только чтение»: он переходит к .old от exe, который его носил.</summary>
+        private static void Delete(string p)
+        {
+            var f = new FileInfo(p);
+            if (!f.Exists) return;
+            if (f.IsReadOnly) f.IsReadOnly = false;
+            f.Delete();
+        }
+
+        private static void TryDelete(string p) { try { Delete(p); } catch { } }
     }
 }
