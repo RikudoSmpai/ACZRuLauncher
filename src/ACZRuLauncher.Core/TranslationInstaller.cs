@@ -139,6 +139,8 @@ namespace ACZRuLauncher.Core
         internal Func<string, long> DiskFree { get; set; } = DefaultDiskFree;
         /// <summary>Запас места на диске.</summary>
         public const long Reserve = 16L << 20;
+        /// <summary>Сколько места нужно на диске с данными лаунчера сверх самой резервной копии.</summary>
+        internal const long DataReserve = 1L << 20;
         /// <summary>Только для тестов: вызывается после записи таблицы, до записи хвоста (имитация обрыва).</summary>
         internal Action<string>? AfterTableWritten { get; set; }
 
@@ -168,6 +170,9 @@ namespace ACZRuLauncher.Core
         private string Target(string name) => System.IO.Path.Combine(GameDir, name);
         private string Bpath(string name, string what) => Bpath(BackupDir, name, what);
         private static string Bpath(string dir, string name, string what) => System.IO.Path.Combine(dir, name + "." + what);
+
+        /// <summary>Записи о том, что стоит в архиве и что сейчас туда пишется (сумма известна заранее).</summary>
+        private const string Installed = "installed.json", Next = "next.json";
 
         // ================================================================ состояние
         public Task<InstallStatus> InspectAsync(IProgress<InstallProgress>? progress = null, CancellationToken ct = default)
@@ -210,14 +215,18 @@ namespace ACZRuLauncher.Core
             {
                 if (LoadBackup(dir, name, spec) == null) continue;
                 any ??= dir;
-                var inst = Load<InstalledInfo>(Bpath(dir, name, "installed.json"));
-                if (inst == null || inst.PatchedSha256 != scan.Sha256 || inst.PatchedSize != scan.Size) continue;
-                if (!Adopt(dir, name, installed: true)) break;
-                s.State = inst.PackId == _pack.Id ? ArcState.Installed : ArcState.InstalledOther;
-                return s;
+                // next — запись дошла до конца, а отметить это не успели
+                foreach (var what in new[] { Installed, Next })
+                {
+                    var inst = Load<InstalledInfo>(Bpath(dir, name, what));
+                    if (inst == null || inst.PatchedSha256 != scan.Sha256 || inst.PatchedSize != scan.Size) continue;
+                    if (!Adopt(dir, name, what)) break;
+                    s.State = inst.PackId == _pack.Id ? ArcState.Installed : ArcState.InstalledOther;
+                    return s;
+                }
             }
             // у одного и того же оригинала копия всегда одинакова, поэтому хватает любой
-            if (any != null && ShaIfRolledBack(path, LoadBackup(any, name, spec)!, any) == spec.OrigSha256 && Adopt(any, name, installed: false))
+            if (any != null && ShaIfRolledBack(path, LoadBackup(any, name, spec)!, any) == spec.OrigSha256 && Adopt(any, name, null))
             {
                 s.State = ArcState.Interrupted;
                 return s;
@@ -237,10 +246,10 @@ namespace ACZRuLauncher.Core
         }
 
         /// <summary>Игру перенесли: резервная копия лежит в данных прежней папки. Переписать её в данные этой, вместе с прежним
-        /// языком меню и списком своих модулей. Файлы игры здесь не меняются.</summary>
-        private bool Adopt(string from, string name, bool installed)
+        /// языком меню и списком своих модулей. record — запись, по которой узнан файл. Файлы игры здесь не меняются.</summary>
+        private bool Adopt(string from, string name, string? record)
         {
-            if (from == BackupDir) return true;
+            if (from == BackupDir) { if (record == Next) Promote(name); return true; }
             try
             {
                 var bk = Load<BackupInfo>(Bpath(from, name, "backup.json"))!;
@@ -252,7 +261,7 @@ namespace ACZRuLauncher.Core
                     string src = System.IO.Path.Combine(from, f), dst = System.IO.Path.Combine(BackupDir, f);
                     if (File.Exists(src) && !File.Exists(dst)) SafeFile.Write(dst, File.ReadAllBytes(src));
                 }
-                if (installed) SafeFile.Write(Bpath(name, "installed.json"), File.ReadAllBytes(Bpath(from, name, "installed.json")));
+                if (record != null) SafeFile.Write(Bpath(name, Installed), File.ReadAllBytes(Bpath(from, name, record)));
                 Log($"{name}: перевод ставил этот лаунчер в другую папку, резервная копия взята из {from}");
                 return true;
             }
@@ -277,6 +286,13 @@ namespace ACZRuLauncher.Core
             catch { return null; }
         }
 
+        /// <summary>«Пишется» → «стоит». Не вышло — не беда: next.json узнаётся так же. Места на диске переименование не требует.</summary>
+        private void Promote(string name)
+        {
+            try { SafeFile.Move(Bpath(name, Next), Bpath(name, Installed)); }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException) { Log($"{name}: запись об установке осталась в {Next}: {ex.Message}"); }
+        }
+
         /// <summary>sha256, который был бы у файла после отката областей, — без записи (sha_if_rolled_back из apply_a.py).
         /// Равен оригиналу — откат гарантированно вернёт оригинал, в том числе после оборванной установки.</summary>
         private static string? ShaIfRolledBack(string path, BackupInfo bk, string dir)
@@ -288,8 +304,13 @@ namespace ACZRuLauncher.Core
                 trailer = File.ReadAllBytes(Bpath(dir, System.IO.Path.GetFileName(path), "trailer.bin"));
             }
             catch { return null; }
-            long t0 = bk.TableFileOff, t1 = bk.TableFileOff + bk.TableLen, end = bk.OrigSize - AczArchive.Trail;
-            if (table.Length != bk.TableLen) return null;
+            return table.Length != bk.TableLen ? null : ShaWith(path, bk.TableFileOff, table, bk.OrigSize - AczArchive.Trail, trailer);
+        }
+
+        /// <summary>sha256 файла, у которого другая таблица, а с позиции end — другой конец. null — файл короче.</summary>
+        private static string? ShaWith(string path, long t0, byte[] table, long end, byte[] tail)
+        {
+            long t1 = t0 + table.Length;
             using var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, FileOptions.SequentialScan);
             if (f.Length < end) return null;
             using var h = Hashing.NewSha256();
@@ -308,7 +329,7 @@ namespace ACZRuLauncher.Core
             h.TransformBlock(table, 0, table.Length, null, 0);
             f.Seek(t1, SeekOrigin.Begin);
             if (!Feed(end - t1)) return null;
-            h.TransformFinalBlock(trailer, 0, trailer.Length);
+            h.TransformFinalBlock(tail, 0, tail.Length);
             return Hashing.Hex(h.Hash);
         }
 
@@ -360,22 +381,37 @@ namespace ACZRuLauncher.Core
                 patches.Add((name, p, list[i].Value));
             }
 
-            // 3. место на диске
+            // 3. место на диске с игрой и на диске с данными лаунчера
+            string Kept() => old.Count > 0 ? " Прежний перевод остался на месте." : broken ? " Оборванная установка убрана, перевода в игре сейчас нет." : "";
             long need = Math.Max(0, patches.Sum(p => p.Patch.PatchedSize - new FileInfo(Target(p.Name)).Length)) + Reserve;
             long free = DiskFree(GameDir);
             if (free >= 0 && free < need)
-                throw new DiskSpaceException($"Мало места на диске с игрой: свободно {free >> 20} МБ, нужно {need >> 20} МБ." +
-                                             (old.Count > 0 ? " Прежний перевод остался на месте." :
-                                              broken ? " Оборванная установка убрана, перевода в игре сейчас нет." : ""));
+                throw new DiskSpaceException($"Мало места на диске с игрой: свободно {free >> 20} МБ, нужно {need >> 20} МБ." + Kept());
+            var copies = patches.Where(p => !BackupFits(p.Name, p.Spec, p.Patch)).ToList();
+            need = DataReserve + copies.Sum(p => (long)p.Patch.TableOld.Length);
+            free = DiskFree(BackupDir);
+            if (free >= 0 && free < need)
+                throw new DiskSpaceException($"Мало места на диске {System.IO.Path.GetPathRoot(BackupDir)?.TrimEnd('\\')} с данными лаунчера: " +
+                                             $"свободно {free >> 20} МБ, нужно {(need + (1 << 20) - 1) >> 20} МБ." + Kept());
 
-            // 4. права на запись и бэкап областей всех архивов — до первой записи.
+            // 4. права на запись, бэкап областей всех архивов и суммы того, что запишем, — до первого изменения.
             //    «Только чтение» у файлов раздачи снимаем сами; если запись всё равно запрещена — понятная ошибка
             //    здесь, пока архивы не тронуты (24.11: иначе ложное «вернуть оригинал не удалось» про целые файлы).
             EnsureGameClosed();
             foreach (var p in patches) EnsureWritable(p.Name, progress);
-            RestoreOld();
-            foreach (var p in patches) WriteBackup(p.Name, p.Spec, p.Patch);
+            // годная резервная копия (обновление) не переписывается: она одна и та же, пока игра прежняя
+            var shas = new Dictionary<string, string>();
+            try
+            {
+                foreach (var p in copies) WriteBackup(p.Name, p.Spec, p.Patch);
+                foreach (var p in patches) shas[p.Name] = WriteNext(p.Name, p.Patch);
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+            {
+                throw new InstallException($"Не удалось записать данные лаунчера в {BackupDir}: {ex.Message.TrimEnd('.')}." + (Kept().Length > 0 ? Kept() : " Файлы игры не тронуты."), ex);
+            }
             Log("бэкап областей: " + BackupDir);
+            RestoreOld();
 
             // 5. запись и проверка; при любой ошибке — к оригиналу те архивы, до которых дошла запись
             var touched = new List<string>();
@@ -390,11 +426,8 @@ namespace ACZRuLauncher.Core
                     touched.Add(name);
                     WritePatch(name, patch, sub);
                     var sha = Verify(name, patch, spec, sub);
-                    Save(Bpath(name, "installed.json"), new InstalledInfo
-                    {
-                        PackId = _pack.Id, PackVersion = _pack.Manifest.Version, PatchedSize = patch.PatchedSize, PatchedSha256 = sha,
-                        Launcher = Updates.CurrentVersion.ToString(), Time = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
-                    });
+                    if (sha != shas[name]) throw new InvalidDataException($"{name}: после записи сумма не та, что должна быть");
+                    Promote(name);
                     Log($"{name}: установлено, {patch.Replaced.Count} файлов, {patch.OrigSize} → {patch.PatchedSize} б, sha256 {sha}");
                 }
             }
@@ -623,9 +656,28 @@ namespace ACZRuLauncher.Core
             return png.Encode(raw);
         }
 
+        /// <summary>В данных лаунчера уже лежит резервная копия ровно этого оригинала.</summary>
+        private bool BackupFits(string name, PackArchive spec, ArcPatch p)
+        {
+            var bk = LoadBackup(name, spec);
+            return bk != null && bk.TableFileOff == p.TableFileOffset && bk.TableSha256 == Hashing.Sha256(p.TableOld) && bk.TrailerHex == Hashing.Hex(p.TrailerOld);
+        }
+
+        /// <summary>Каким станет архив — в данные лаунчера, пока он ещё прежний: отключат питание сразу после записи, и файл всё равно
+        /// узнаётся как наш. Прежняя запись installed.json остаётся, пока стоит прежний перевод.</summary>
+        private string WriteNext(string name, ArcPatch p)
+        {
+            var sha = ShaWith(Target(name), p.TableFileOffset, p.TableNew, p.TailFileOffset, p.TailNew) ?? throw new InvalidDataException($"{name}: файл короче, чем должен быть");
+            Save(Bpath(name, Next), new InstalledInfo
+            {
+                PackId = _pack.Id, PackVersion = _pack.Manifest.Version, PatchedSize = p.PatchedSize, PatchedSha256 = sha,
+                Launcher = Updates.CurrentVersion.ToString(), Time = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
+            });
+            return sha;
+        }
+
         private void WriteBackup(string name, PackArchive spec, ArcPatch p)
         {
-            Directory.CreateDirectory(BackupDir);
             byte[] table, trailer;
             using (var f = new FileStream(Target(name), FileMode.Open, FileAccess.Read, FileShare.Read))
             {
@@ -643,7 +695,6 @@ namespace ACZRuLauncher.Core
             };
             Save(Bpath(name, "backup.json"), bk);
             if (LoadBackup(name, spec) == null) throw new InstallException("Не удалось записать бэкап в " + BackupDir);
-            TryDelete(Bpath(name, "installed.json"));
         }
 
         private void WritePatch(string name, ArcPatch p, IProgress<InstallProgress> progress)
@@ -739,7 +790,7 @@ namespace ACZRuLauncher.Core
             ShaCache.Forget(path);
             var sha = ShaCache.Get(path, null).Sha256;
             if (sha != spec.OrigSha256) throw new InstallException($"{name}: после отката sha256 {sha} не равен оригиналу.");
-            TryDelete(Bpath(name, "installed.json"));
+            TryDelete(Bpath(name, Installed));
             Log($"{name}: оригинал возвращён, sha256 {sha}");
         }
 

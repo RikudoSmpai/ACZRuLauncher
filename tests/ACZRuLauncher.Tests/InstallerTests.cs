@@ -345,6 +345,74 @@ namespace ACZRuLauncher.Tests
             Assert.Equal(a2, File.ReadAllBytes(w.A)); Assert.Equal(d2, File.ReadAllBytes(w.D));
         }
 
+        /// <summary>Полон диск с данными лаунчера, а не с игрой: обновление не снимает прежний перевод.</summary>
+        [Fact]
+        public void Update_NoRoomForLauncherData_OldTranslationStays()
+        {
+            var w = Make("t-1");
+            var one = w.Installer();
+            one.DiskFree = p => p == w.Backup ? 0 : long.MaxValue;                // первая установка: игра не тронута
+            Assert.Contains("с данными лаунчера", Assert.Throws<DiskSpaceException>(() => one.Install(NoProgress, CancellationToken.None)).Message);
+            AssertOriginal(w);
+            Assert.False(Directory.Exists(w.Backup));
+            w.Installer().Install(NoProgress, CancellationToken.None);
+            byte[] a = File.ReadAllBytes(w.A), d = File.ReadAllBytes(w.D);
+            var inst = w.Installer(NextPack(w, "t-2", 900));
+            void Refused(string text)
+            {
+                var ex = Assert.ThrowsAny<InstallException>(() => inst.Install(NoProgress, CancellationToken.None));
+                Assert.Contains(text, ex.Message);
+                Assert.Contains("Прежний перевод остался на месте", ex.Message);
+                Assert.Equal(a, File.ReadAllBytes(w.A)); Assert.Equal(d, File.ReadAllBytes(w.D));
+                Assert.Equal(Overall.Installed, w.Installer().Inspect().Overall);
+            }
+            inst.DiskFree = p => p == w.Backup ? 0 : long.MaxValue;
+            Refused("с данными лаунчера");
+            // места будто бы хватает, а запись не идёт: на имени временного файла стоит папка
+            inst.DiskFree = _ => long.MaxValue;
+            var wall = Directory.CreateDirectory(Path.Combine(w.Backup, "d.arc.next.json.tmp"));
+            Refused("Не удалось записать данные лаунчера");
+            wall.Delete();
+
+            // резервная копия при обновлении не переписывается: её файлы можно даже запереть
+            var copies = new[] { "a.arc", "d.arc" }.SelectMany(n => new[] { "table.bin", "trailer.bin", "backup.json" }.Select(x => Path.Combine(w.Backup, n + "." + x)))
+                                                  .Select(p => new FileStream(p, FileMode.Open, FileAccess.Read, FileShare.Read)).ToList();
+            inst.Install(NoProgress, CancellationToken.None);
+            copies.ForEach(f => f.Dispose());
+            Assert.Equal(Overall.Installed, inst.Inspect().Overall);
+            // негодная — переписывается
+            inst.Remove(NoProgress, CancellationToken.None);
+            File.WriteAllBytes(Path.Combine(w.Backup, "a.arc.table.bin"), new byte[3]);
+            inst.Install(NoProgress, CancellationToken.None);
+            inst.Remove(NoProgress, CancellationToken.None);
+            AssertOriginal(w);
+        }
+
+        /// <summary>Питание отключили после записи архива, но до отметки «установлено»: файл целый и наш.</summary>
+        [Fact]
+        public void PowerLostAfterWrite_BeforeRecord_IsStillOurs()
+        {
+            var w = Make();
+            var inst = w.Installer();
+            inst.Install(NoProgress, CancellationToken.None);
+            foreach (var n in new[] { "a.arc", "d.arc" }) File.Move(Path.Combine(w.Backup, n + ".installed.json"), Path.Combine(w.Backup, n + ".next.json"));
+            Assert.Equal(Overall.Installed, inst.Inspect().Overall);
+            Assert.True(File.Exists(Path.Combine(w.Backup, "a.arc.installed.json")));
+            Assert.False(File.Exists(Path.Combine(w.Backup, "a.arc.next.json")));
+            inst.Remove(NoProgress, CancellationToken.None);
+            AssertOriginal(w);
+
+            // обновление: отключили, пока стоит прежний перевод, а запись о новом уже сделана
+            inst.Install(NoProgress, CancellationToken.None);
+            var next = w.Installer(NextPack(w, "t-2", 900));
+            File.WriteAllText(Path.Combine(w.Backup, "a.arc.next.json"), "{\"patched_sha256\":\"будущая сумма\",\"patched_size\":1}");
+            Assert.Equal(Overall.NeedsUpdate, next.Inspect().Overall);
+            next.Install(NoProgress, CancellationToken.None);
+            Assert.Equal(Overall.Installed, next.Inspect().Overall);
+            next.Remove(NoProgress, CancellationToken.None);
+            AssertOriginal(w);
+        }
+
         [Fact]
         public void Repair_LowSpace_BrokenInstallIsRemoved()
         {

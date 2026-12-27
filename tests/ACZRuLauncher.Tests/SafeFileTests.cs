@@ -30,8 +30,8 @@ namespace ACZRuLauncher.Tests
             string[] seen = null!;
             inst.AfterTableWritten = name => { if (name == "a.arc") seen = Directory.GetFiles(w.Backup).Select(Path.GetFileName).OrderBy(x => x).ToArray()!; };
             inst.Install(new System.Progress<InstallProgress>(), CancellationToken.None);
-            // к первой записи в игру готовы копии обоих архивов, целые и под своими именами
-            Assert.Equal(new[] { "a.arc", "d.arc" }.SelectMany(a => new[] { a + ".backup.json", a + ".table.bin", a + ".trailer.bin" }), seen);
+            // к первой записи в игру готовы копии обоих архивов и суммы будущих файлов, целые и под своими именами
+            Assert.Equal(new[] { "a.arc", "d.arc" }.SelectMany(a => new[] { a + ".backup.json", a + ".next.json", a + ".table.bin", a + ".trailer.bin" }), seen);
         }
     }
 }
