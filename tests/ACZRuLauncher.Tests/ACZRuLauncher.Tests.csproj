@@ -24,4 +24,10 @@
     <ProjectReference Include="..\..\src\ACZRuLauncher.Core\ACZRuLauncher.Core.csproj" />
   </ItemGroup>
 
+  <!-- состояния окна без самого окна: этому коду Avalonia не нужна -->
+  <ItemGroup>
+    <Compile Include="..\..\src\ACZRuLauncher.App\MainViewModel*.cs" LinkBase="App" />
+    <Reference Include="System.Net.Http" />
+  </ItemGroup>
+
 </Project>

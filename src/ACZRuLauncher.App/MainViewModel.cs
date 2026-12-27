@@ -22,7 +22,7 @@ namespace ACZRuLauncher
     }
 
     /// <summary>Состояние окна: Проверка → Установить → Установка → Играть / Обновить, и Ошибка.</summary>
-    public sealed class MainViewModel : INotifyPropertyChanged
+    public sealed partial class MainViewModel : INotifyPropertyChanged
     {
         public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -172,7 +172,17 @@ namespace ACZRuLauncher
         private bool _pathOpen;
         public bool PathOpen { get => _pathOpen; set => Set(ref _pathOpen, value); }
         private string _gamePath = "";
-        public string GamePath { get => _gamePath; set { if (Set(ref _gamePath, value) && !_suppressPath) OnPathEdited(value); } }
+        public string GamePath
+        {
+            get => _gamePath;
+            set
+            {
+                if (!PathEnabled && !_suppressPath) { Raise(nameof(GamePath)); return; }     // идёт запись в прежнюю папку
+                if (Set(ref _gamePath, value) && !_suppressPath) OnPathEdited(value);
+            }
+        }
+        /// <summary>Во время проверки путь менять можно: она начнётся заново. Во время записи — нет.</summary>
+        public bool PathEnabled => !IsInstalling;
         private bool _pathValid;
         public bool PathValid { get => _pathValid; private set { if (Set(ref _pathValid, value)) Raise(nameof(PathInvalid)); } }
         public bool PathInvalid => !PathValid;
@@ -325,6 +335,7 @@ namespace ACZRuLauncher
         {
             if (_installer == null) return;
             var cts = new CancellationTokenSource();
+            _busyText = WritingText;
             Phase = Phase.Installing;
             ProgressSource = install ? "Пакет перевода внутри лаунчера → a.arc, d.arc" : "Бэкап → a.arc, d.arc";
             ProgressFraction = 0; ProgressStatus = "Подготовка…";
@@ -344,6 +355,7 @@ namespace ACZRuLauncher
                 message = ex is InstallException ? ex.Message : (install ? "Установка не удалась: " : "Удаление не удалось: ") + ex.Message;
                 InstallLog.Write("ошибка в окне: " + ex);
             }
+            WriteDone();
             await RefreshAsync(message);
             // setting.ini ещё нет — Refresh уже показал подсказку; на случай, если состояние не дошло до «установлено»
             if (install && Phase != Phase.Error && _installer.MenuMessage != null && MenuNote.Length == 0) MenuNote = _installer.MenuMessage;
@@ -378,6 +390,7 @@ namespace ACZRuLauncher
             if (pathOpen) demo = demo.Substring(0, demo.Length - "-path".Length);
             _refreshGen++;
             _installer = null;
+            WriteDone();
             _suppressPath = true;
             GamePath = @"D:\SteamLibrary\steamapps\common\ACE COMBAT ZERO THE BELKAN WAR (Steam Version)\ACZero";
             _suppressPath = false;
@@ -393,6 +406,9 @@ namespace ACZRuLauncher
                     Phase = Phase.Checking; ProgressStatus = "Проверяю a.arc…"; ProgressFraction = 0.42; ProgressSource = "Файлы игры: a.arc, d.arc"; break;
                 case "installing":
                     Phase = Phase.Installing; ProgressStatus = "Записываю a.arc…"; ProgressFraction = 0.67;
+                    ProgressSource = "Пакет перевода внутри лаунчера → a.arc, d.arc"; break;
+                case "closing":
+                    Phase = Phase.Installing; ProgressStatus = "Записываю a.arc…"; ProgressFraction = 0.67; _busyText = WritingText;
                     ProgressSource = "Пакет перевода внутри лаунчера → a.arc, d.arc"; break;
                 case "ready":
                     Phase = Phase.Ready; Hint = "Перевод установлен."; break;
@@ -531,7 +547,7 @@ namespace ACZRuLauncher
             foreach (var n in new[] { nameof(IsChecking), nameof(IsInstall), nameof(IsInstalling), nameof(IsReady), nameof(IsUpdate), nameof(IsError),
                                       nameof(IsBusy), nameof(PrimaryVisible), nameof(PrimaryEnabled), nameof(PrimaryLabel),
                                       nameof(ShowPlayIcon), nameof(ShowInstallIcon), nameof(RemoveVisible), nameof(RetryVisible),
-                                      nameof(BrowseEnabled), nameof(UpdateActionEnabled), nameof(MenuNoteVisible) })
+                                      nameof(BrowseEnabled), nameof(PathEnabled), nameof(UpdateActionEnabled), nameof(MenuNoteVisible) })
                 Raise(n);
         }
 

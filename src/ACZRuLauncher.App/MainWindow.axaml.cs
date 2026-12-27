@@ -36,6 +36,7 @@ namespace ACZRuLauncher
             if (demo != null) _vm.ApplyDemo(demo);
             _vm.RequestClose += () => Avalonia.Threading.Dispatcher.UIThread.Post(Close);
             DataContext = _vm;
+            Closing += (_, e) => { if (!_vm.MayClose()) e.Cancel = true; };       // крестик, Alt+F4, панель задач, выключение Windows
 
             // --shot <png>: окно рендерит себя в файл и закрывается (проверка вида без захвата экрана)
             if (shot != null)
@@ -47,6 +48,7 @@ namespace ACZRuLauncher
                 Opened += async (_, _) =>
                 {
                     await System.Threading.Tasks.Task.Delay(releasesUrl != null ? 2000 : 600);
+                    if (demo?.StartsWith("closing", StringComparison.Ordinal) == true) Close();       // окно обязано остаться и сказать почему
                     try
                     {
                         var size = new Avalonia.PixelSize((int)Width, (int)Height);
@@ -55,6 +57,7 @@ namespace ACZRuLauncher
                         rtb.Save(shot);
                     }
                     catch (Exception ex) { System.IO.File.WriteAllText(shot + ".err.txt", ex.ToString()); }
+                    if (demo != null) _vm.ApplyDemo("ready");
                     Close();
                 };
             }
