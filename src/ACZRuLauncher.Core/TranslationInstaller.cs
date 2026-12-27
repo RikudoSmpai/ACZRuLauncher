@@ -553,8 +553,8 @@ namespace ACZRuLauncher.Core
             }
             if (!table.SequenceEqual(p.TableOld) || !trailer.SequenceEqual(p.TrailerOld))
                 throw new InstallException($"{name} изменился во время подготовки — повторите.");
-            File.WriteAllBytes(Bpath(name, "table.bin"), table);
-            File.WriteAllBytes(Bpath(name, "trailer.bin"), trailer);
+            SafeFile.Write(Bpath(name, "table.bin"), table);
+            SafeFile.Write(Bpath(name, "trailer.bin"), trailer);
             var bk = new BackupInfo
             {
                 Target = Target(name), OrigSize = spec.OrigSize, OrigSha256 = spec.OrigSha256, TableFileOff = p.TableFileOffset,
@@ -743,17 +743,7 @@ namespace ACZRuLauncher.Core
             catch { return null; }
         }
 
-        private static void Save<T>(string path, T obj)
-        {
-            var tmp = path + ".tmp";
-            using (var f = new FileStream(tmp, FileMode.Create, FileAccess.Write))
-            {
-                new DataContractJsonSerializer(typeof(T)).WriteObject(f, obj);
-                f.Flush(true);
-            }
-            if (File.Exists(path)) File.Delete(path);
-            File.Move(tmp, path);
-        }
+        private static void Save<T>(string path, T obj) => SafeFile.WriteJson(path, obj);
 
         private static void Log(string s) => InstallLog.Write(s);
     }

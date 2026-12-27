@@ -13,7 +13,7 @@ namespace ACZRuLauncher.Tests
     /// <summary>Установка, проверка, откат на синтетической «игре»: a.arc + d.arc, пакет с bin и png.</summary>
     public class InstallerTests
     {
-        private sealed class World
+        internal sealed class World
         {
             public string Game = "", Backup = "", PackDir = "";
             public byte[] OrigA = Array.Empty<byte>(), OrigD = Array.Empty<byte>();
@@ -30,7 +30,7 @@ namespace ACZRuLauncher.Tests
 
         private static readonly IProgress<InstallProgress> NoProgress = new Progress<InstallProgress>(_ => { });
 
-        private static World Make(string version = "t-1", Func<PackFile, PackFile>? tamper = null)
+        internal static World Make(string version = "t-1", Func<PackFile, PackFile>? tamper = null)
         {
             var root = TestDir.New();
             var w = new World { Game = Path.Combine(root, "ACZero"), Backup = Path.Combine(root, "backup"), PackDir = Path.Combine(root, "pack") };
@@ -77,7 +77,7 @@ namespace ACZRuLauncher.Tests
             return w;
         }
 
-        private static void AssertOriginal(World w)
+        internal static void AssertOriginal(World w)
         {
             Assert.Equal(Synthetic.Sha(w.OrigA), Hashing.Sha256File(w.A));
             Assert.Equal(Synthetic.Sha(w.OrigD), Hashing.Sha256File(w.D));
