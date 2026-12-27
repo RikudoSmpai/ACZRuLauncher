@@ -127,6 +127,8 @@ namespace ACZRuLauncher.Core
         private readonly RuPack _pack;
         public string GameDir { get; }
         public string BackupDir { get; }
+        /// <summary>Где лежат резервные копии для других папок игры: игру могли перенести. null — не искать.</summary>
+        internal string? OtherBackups { get; set; }
         /// <summary>Проверка «игра запущена» (в тестах подменяется).</summary>
         public Func<bool> IsGameRunning { get; set; } = DefaultIsGameRunning;
         /// <summary>Модуль перевода строк acz.exe (version.dll рядом с игрой); null — не ставить.</summary>
@@ -144,6 +146,7 @@ namespace ACZRuLauncher.Core
             _pack = pack;
             GameDir = gameDir;
             BackupDir = backupDir ?? DefaultBackupDir(gameDir);
+            OtherBackups = backupDir == null ? AppData.Backups : null;
         }
 
         public static string DefaultBackupDir(string gameDir)
@@ -162,7 +165,8 @@ namespace ACZRuLauncher.Core
             _pack.Manifest.Archives.OrderBy(k => k.Key, StringComparer.Ordinal);
 
         private string Target(string name) => System.IO.Path.Combine(GameDir, name);
-        private string Bpath(string name, string what) => System.IO.Path.Combine(BackupDir, name + "." + what);
+        private string Bpath(string name, string what) => Bpath(BackupDir, name, what);
+        private static string Bpath(string dir, string name, string what) => System.IO.Path.Combine(dir, name + "." + what);
 
         // ================================================================ состояние
         public Task<InstallStatus> InspectAsync(IProgress<InstallProgress>? progress = null, CancellationToken ct = default)
@@ -199,27 +203,72 @@ namespace ACZRuLauncher.Core
             var scan = ShaCache.Get(path, progress);
             s.Sha256 = scan.Sha256; s.Size = scan.Size;
             if (scan.Size == spec.OrigSize && scan.Sha256 == spec.OrigSha256) { s.State = ArcState.Original; return s; }
-            var bk = LoadBackup(name, spec);
-            var inst = Load<InstalledInfo>(Bpath(name, "installed.json"));
-            if (bk != null && inst != null && inst.PatchedSha256 == scan.Sha256 && inst.PatchedSize == scan.Size)
+            // своя папка данных первой; дальше — на случай, если игру перенесли или скопировали вместе с переводом
+            string? any = null;
+            foreach (var dir in new[] { BackupDir }.Concat(OtherDirs()))
             {
+                if (LoadBackup(dir, name, spec) == null) continue;
+                any ??= dir;
+                var inst = Load<InstalledInfo>(Bpath(dir, name, "installed.json"));
+                if (inst == null || inst.PatchedSha256 != scan.Sha256 || inst.PatchedSize != scan.Size) continue;
+                if (!Adopt(dir, name, installed: true)) break;
                 s.State = inst.PackId == _pack.Id ? ArcState.Installed : ArcState.InstalledOther;
                 return s;
             }
-            if (bk != null && ShaIfRolledBack(path, bk) == spec.OrigSha256) { s.State = ArcState.Interrupted; return s; }
+            // у одного и того же оригинала копия всегда одинакова, поэтому хватает любой
+            if (any != null && ShaIfRolledBack(path, LoadBackup(any, name, spec)!, any) == spec.OrigSha256 && Adopt(any, name, installed: false))
+            {
+                s.State = ArcState.Interrupted;
+                return s;
+            }
             s.State = ArcState.Foreign;
             return s;
         }
 
-        /// <summary>Бэкап областей годен: файлы есть, sha таблицы и длина хвоста совпадают с записанными, оригинал тот же.</summary>
-        private BackupInfo? LoadBackup(string name, PackArchive spec)
+        private IEnumerable<string> OtherDirs()
         {
-            var bk = Load<BackupInfo>(Bpath(name, "backup.json"));
+            try
+            {
+                return OtherBackups == null || !Directory.Exists(OtherBackups) ? Enumerable.Empty<string>()
+                    : Directory.GetDirectories(OtherBackups).Where(d => !string.Equals(d, BackupDir, StringComparison.OrdinalIgnoreCase)).ToList();
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException) { return Enumerable.Empty<string>(); }
+        }
+
+        /// <summary>Игру перенесли: резервная копия лежит в данных прежней папки. Переписать её в данные этой, вместе с прежним
+        /// языком меню и списком своих модулей. Файлы игры здесь не меняются.</summary>
+        private bool Adopt(string from, string name, bool installed)
+        {
+            if (from == BackupDir) return true;
+            try
+            {
+                var bk = Load<BackupInfo>(Bpath(from, name, "backup.json"))!;
+                bk.Target = Target(name);
+                foreach (var what in new[] { "table.bin", "trailer.bin" }) SafeFile.Write(Bpath(name, what), File.ReadAllBytes(Bpath(from, name, what)));
+                Save(Bpath(name, "backup.json"), bk);
+                foreach (var f in new[] { MenuBackupName, ExeModule.RecordName })
+                {
+                    string src = System.IO.Path.Combine(from, f), dst = System.IO.Path.Combine(BackupDir, f);
+                    if (File.Exists(src) && !File.Exists(dst)) SafeFile.Write(dst, File.ReadAllBytes(src));
+                }
+                if (installed) SafeFile.Write(Bpath(name, "installed.json"), File.ReadAllBytes(Bpath(from, name, "installed.json")));
+                Log($"{name}: перевод ставил этот лаунчер в другую папку, резервная копия взята из {from}");
+                return true;
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException) { Log($"{name}: резервную копию не перенести: {ex.Message}"); return false; }
+        }
+
+        /// <summary>Бэкап областей годен: файлы есть, sha таблицы и длина хвоста совпадают с записанными, оригинал тот же.</summary>
+        private BackupInfo? LoadBackup(string name, PackArchive spec) => LoadBackup(BackupDir, name, spec);
+
+        private static BackupInfo? LoadBackup(string dir, string name, PackArchive spec)
+        {
+            var bk = Load<BackupInfo>(Bpath(dir, name, "backup.json"));
             if (bk == null || bk.OrigSha256 != spec.OrigSha256 || bk.OrigSize != spec.OrigSize) return null;
             try
             {
-                var table = File.ReadAllBytes(Bpath(name, "table.bin"));
-                var trailer = File.ReadAllBytes(Bpath(name, "trailer.bin"));
+                var table = File.ReadAllBytes(Bpath(dir, name, "table.bin"));
+                var trailer = File.ReadAllBytes(Bpath(dir, name, "trailer.bin"));
                 if (table.Length != bk.TableLen || Hashing.Sha256(table) != bk.TableSha256) return null;
                 if (Hashing.Hex(trailer) != bk.TrailerHex || trailer.Length != AczArchive.Trail) return null;
                 return bk;
@@ -229,13 +278,13 @@ namespace ACZRuLauncher.Core
 
         /// <summary>sha256, который был бы у файла после отката областей, — без записи (sha_if_rolled_back из apply_a.py).
         /// Равен оригиналу — откат гарантированно вернёт оригинал, в том числе после оборванной установки.</summary>
-        private string? ShaIfRolledBack(string path, BackupInfo bk)
+        private static string? ShaIfRolledBack(string path, BackupInfo bk, string dir)
         {
             byte[] table, trailer;
             try
             {
-                table = File.ReadAllBytes(Bpath(System.IO.Path.GetFileName(path), "table.bin"));
-                trailer = File.ReadAllBytes(Bpath(System.IO.Path.GetFileName(path), "trailer.bin"));
+                table = File.ReadAllBytes(Bpath(dir, System.IO.Path.GetFileName(path), "table.bin"));
+                trailer = File.ReadAllBytes(Bpath(dir, System.IO.Path.GetFileName(path), "trailer.bin"));
             }
             catch { return null; }
             long t0 = bk.TableFileOff, t1 = bk.TableFileOff + bk.TableLen, end = bk.OrigSize - AczArchive.Trail;
@@ -372,7 +421,8 @@ namespace ACZRuLauncher.Core
 
         // ================================================================ язык меню (settings\setting.ini)
         private string MenuIni => MenuLanguage.IniPath(GameDir);
-        private string MenuBackupPath => System.IO.Path.Combine(BackupDir, "setting.ini.backup.json");
+        private const string MenuBackupName = "setting.ini.backup.json";
+        private string MenuBackupPath => System.IO.Path.Combine(BackupDir, MenuBackupName);
 
         /// <summary>Что сказать игроку про язык меню после установки (setting.ini ещё нет); null — нечего.</summary>
         public string? MenuMessage { get; private set; }
@@ -669,7 +719,7 @@ namespace ACZRuLauncher.Core
         {
             var path = Target(name);
             var bk = LoadBackup(name, spec) ?? throw new InstallException(NoBackupText(name));
-            if (ShaIfRolledBack(path, bk) != spec.OrigSha256)
+            if (ShaIfRolledBack(path, bk, BackupDir) != spec.OrigSha256)
                 throw new InstallException($"{name}: откат не даст оригинал (файл изменён не нами). " +
                                            "Steam → Свойства игры → Установленные файлы → «Проверить целостность файлов».");
             EnsureGameClosed();

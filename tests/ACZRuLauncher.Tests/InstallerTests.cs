@@ -359,6 +359,77 @@ namespace ACZRuLauncher.Tests
         }
 
         [Fact]
+        public void GameMoved_TranslationIsStillOurs()
+        {
+            foreach (var broken in new[] { false, true })
+            {
+                var w = Make();
+                var root = Path.GetDirectoryName(w.Game)!;
+                string data = Path.Combine(root, "backups"), ini = MenuLanguage.IniPath(w.Game);
+                Directory.CreateDirectory(Path.GetDirectoryName(ini)!);
+                File.WriteAllText(ini, "SystemLanguage=DE\r\n");
+                w.Backup = Path.Combine(data, "1111");
+                w.Installer().Install(NoProgress, CancellationToken.None);
+                Assert.Equal("UK", MenuLanguage.Read(ini));
+                if (broken) using (var f = new FileStream(w.A, FileMode.Open)) f.SetLength(w.OrigA.Length + 100);
+
+                Directory.Move(w.Game, Path.Combine(root, "Другая папка"));
+                w.Game = Path.Combine(root, "Другая папка"); w.Backup = Path.Combine(data, "2222");
+                Assert.Equal(Overall.Foreign, w.Installer().Inspect().Overall);          // без поиска по соседям — как в 1.0.2
+                Assert.False(Directory.Exists(w.Backup));
+                var inst = w.Installer(); inst.OtherBackups = data;
+                Assert.Equal(broken ? Overall.NeedsRepair : Overall.Installed, inst.Inspect().Overall);
+                inst = w.Installer(); inst.Remove(NoProgress, CancellationToken.None);   // дальше хватает своей папки данных
+                AssertOriginal(w);
+                Assert.Equal("DE", MenuLanguage.Read(MenuLanguage.IniPath(w.Game)));
+            }
+        }
+
+        [Fact]
+        public void ForeignFile_OtherBackupsDoNotMakeItOurs()
+        {
+            var w = Make();
+            var data = Path.Combine(Path.GetDirectoryName(w.Game)!, "backups");
+            w.Backup = Path.Combine(data, "1111");
+            w.Installer().Install(NoProgress, CancellationToken.None);
+            var bytes = File.ReadAllBytes(w.A); bytes[bytes.Length / 2] ^= 0xFF; File.WriteAllBytes(w.A, bytes);
+            w.Backup = Path.Combine(data, "2222");
+            var inst = w.Installer(); inst.OtherBackups = data;
+            Assert.Equal(ArcState.Foreign, inst.Inspect().Archives.Single(a => a.Name == "a.arc").State);
+            Assert.Throws<InstallException>(() => inst.Install(NoProgress, CancellationToken.None));
+            Assert.Equal(bytes, File.ReadAllBytes(w.A));
+            Assert.False(File.Exists(Path.Combine(w.Backup, "a.arc.backup.json")));
+        }
+
+        /// <summary>Данные, как их записал лаунчер 1.0.2 (текст его файлов): узнаём, обновляем, снимаем.</summary>
+        [Fact]
+        public void Data_FromLauncher102_StillWorks()
+        {
+            var w = Make();
+            w.Installer().Install(NoProgress, CancellationToken.None);
+            var pack = RuPack.OpenPath(w.PackDir);
+            foreach (var (name, path, orig) in new[] { ("a.arc", w.A, w.OrigA), ("d.arc", w.D, w.OrigD) })
+            {
+                string B(string what) => Path.Combine(w.Backup, name + "." + what);
+                long at; int len;
+                using (var arc = new AczArchive(path)) { at = arc.TableFileOffset; len = arc.TableLen; }
+                byte[] table = orig.Skip((int)at).Take(len).ToArray(), trailer = orig.Skip(orig.Length - 8).ToArray();
+                File.WriteAllBytes(B("table.bin"), table); File.WriteAllBytes(B("trailer.bin"), trailer);
+                File.WriteAllText(B("backup.json"), $"{{\"orig_sha256\":\"{Synthetic.Sha(orig)}\",\"orig_size\":{orig.Length},\"table_file_off\":{at},\"table_len\":{len}," +
+                    $"\"table_sha256\":\"{Synthetic.Sha(table)}\",\"target\":\"C:\\\\ACZero\\\\{name}\",\"trailer_hex\":\"{Hashing.Hex(trailer)}\"}}");
+                File.WriteAllText(B("installed.json"), $"{{\"launcher\":\"1.0.2\",\"pack_id\":\"{pack.Id}\",\"pack_version\":\"t-1\",\"patched_sha256\":\"{Hashing.Sha256File(path)}\"," +
+                    $"\"patched_size\":{new FileInfo(path).Length},\"time\":\"2026-11-24 07:00:00\"}}");
+            }
+            Assert.Equal(Overall.Installed, w.Installer().Inspect().Overall);
+            var next = w.Installer(NextPack(w, "t-2", 900));
+            Assert.Equal(Overall.NeedsUpdate, next.Inspect().Overall);
+            next.Install(NoProgress, CancellationToken.None);
+            Assert.Equal(Overall.Installed, next.Inspect().Overall);
+            next.Remove(NoProgress, CancellationToken.None);
+            AssertOriginal(w);
+        }
+
+        [Fact]
         public void TwoLaunchers_SecondWaits_NothingTouched()
         {
             var w = Make();

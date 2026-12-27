@@ -99,7 +99,8 @@ namespace ACZRuLauncher.Core
             return null;
         }
 
-        private static string RecordPath(string backupDir) => Path.Combine(backupDir, "module.json");
+        internal const string RecordName = "module.json";
+        private static string RecordPath(string backupDir) => Path.Combine(backupDir, RecordName);
         private static string Target(string gameDir) => Path.Combine(gameDir, FileName);
 
         public ModuleState Inspect(string gameDir, string backupDir, IList<string>? packFeatures)
