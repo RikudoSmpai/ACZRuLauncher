@@ -359,6 +359,30 @@ namespace ACZRuLauncher.Tests
         }
 
         [Fact]
+        public void TwoLaunchers_SecondWaits_NothingTouched()
+        {
+            var w = Make();
+            var one = w.Installer();
+            InstallException? second = null;
+            one.AfterTableWritten = name =>                                    // первый посреди записи, второй жмёт свои кнопки
+            {
+                if (name != "a.arc") return;
+                var t = new Thread(() =>
+                {
+                    second = Assert.Throws<InstallException>(() => w.Installer().Install(NoProgress, CancellationToken.None));
+                    Assert.Throws<InstallException>(() => w.Installer().Remove(NoProgress, CancellationToken.None));
+                });
+                t.Start(); t.Join();
+            };
+            one.Install(NoProgress, CancellationToken.None);
+            Assert.Equal(GameLock.BusyText, second?.Message);
+            Assert.Equal(Overall.Installed, one.Inspect().Overall);
+            AssertInstalledContent(w);
+            w.Installer().Remove(NoProgress, CancellationToken.None);          // первый закончил — путь свободен
+            AssertOriginal(w);
+        }
+
+        [Fact]
         public void SrcExtra_CopiesFromOtherFilesOfTheArchive()
         {
             var w = Make();

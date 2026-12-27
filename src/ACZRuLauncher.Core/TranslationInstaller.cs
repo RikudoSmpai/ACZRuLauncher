@@ -265,7 +265,9 @@ namespace ACZRuLauncher.Core
         // ================================================================ установка
         public Task InstallAsync(IProgress<InstallProgress> progress, CancellationToken ct) => Task.Run(() => Install(progress, ct), ct);
 
-        public void Install(IProgress<InstallProgress> progress, CancellationToken ct)
+        public void Install(IProgress<InstallProgress> progress, CancellationToken ct) => GameLock.Run(GameDir, () => DoInstall(progress, ct));
+
+        private void DoInstall(IProgress<InstallProgress> progress, CancellationToken ct)
         {
             EnsureGameClosed();
             Log($"установка: пакет {_pack.Manifest.Version} ({_pack.Id.Substring(0, 12)}), игра {GameDir}");
@@ -396,7 +398,8 @@ namespace ACZRuLauncher.Core
             if (IsGameRunning()) { Log("язык меню: не UK, но игра запущена — не трогаю"); return MenuFix.GameRunning; }
             Log("язык меню при открытии: SystemLanguage " + (st.MenuLanguageValue == null ? "(нет ключа)" : "'" + st.MenuLanguageValue + "'") +
                 ", перевод стоит — включаю UK");
-            var r = SetMenuRussian();
+            var r = MenuFix.None;
+            if (!GameLock.Try(GameDir, () => r = SetMenuRussian())) return MenuFix.None;      // другое окно ставит или снимает перевод
             try { st.MenuIniExists = File.Exists(MenuIni); st.MenuLanguageValue = MenuLanguage.Read(MenuIni); } catch { }
             return r == MenuFix.Fixed && st.MenuRussian ? MenuFix.Fixed : r == MenuFix.Fixed ? MenuFix.Failed : r;
         }
@@ -640,7 +643,9 @@ namespace ACZRuLauncher.Core
         public Task RemoveAsync(IProgress<InstallProgress> progress, CancellationToken ct) => Task.Run(() => Remove(progress, ct), ct);
 
         /// <summary>Вернуть оригинал всех архивов пакета. Чужой архив не трогаем.</summary>
-        public void Remove(IProgress<InstallProgress> progress, CancellationToken ct)
+        public void Remove(IProgress<InstallProgress> progress, CancellationToken ct) => GameLock.Run(GameDir, () => DoRemove(progress, ct));
+
+        private void DoRemove(IProgress<InstallProgress> progress, CancellationToken ct)
         {
             EnsureGameClosed();
             Log("удаление перевода: " + GameDir);
