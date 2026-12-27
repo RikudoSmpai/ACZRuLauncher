@@ -453,6 +453,33 @@ namespace ACZRuLauncher.Tests
             AssertOriginal(w);
         }
 
+        /// <summary>Второе окно считает сумму как раз тогда, когда первое пишет: первое ждёт и заканчивает.</summary>
+        [Fact]
+        public void SecondWindowReads_FirstWaitsAndFinishes()
+        {
+            Assert.InRange(BusyFile.DefaultWaitMs, 10000, 15000);
+            var w = Make();
+            w.Installer().Install(NoProgress, CancellationToken.None);
+            var said = new List<InstallProgress>();
+            var log = new SyncProgress<InstallProgress>(x => { lock (said) said.Add(x); });
+            void Read(string path)
+            {
+                var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                new Thread(() => { Thread.Sleep(700); f.Dispose(); }).Start();
+            }
+            var next = w.Installer(NextPack(w, "t-2", 900));
+            next.AfterTableWritten = name => { if (name == "a.arc") Read(w.D); };
+            Read(w.A);
+            next.Install(log, CancellationToken.None);
+            Assert.Equal(Overall.Installed, next.Inspect().Overall);
+            Assert.Contains(said, x => x.Status == "Жду, пока освободится a.arc…");
+            Assert.Contains(said, x => x.Status == "Жду, пока освободится d.arc…");
+            Assert.Contains(said, x => x.Status == "Записываю d.arc…" && double.IsNaN(x.Fraction));
+            Read(w.A);
+            next.Remove(NoProgress, CancellationToken.None);
+            AssertOriginal(w);
+        }
+
         /// <summary>Пишет окно от администратора: обычному окну его замок даже открыть нельзя.</summary>
         [Fact]
         public void LockOfAdminWindow_SameClearText()

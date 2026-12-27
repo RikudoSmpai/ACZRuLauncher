@@ -10,7 +10,11 @@ namespace ACZRuLauncher.Tests
     internal static class TestData
     {
         [ModuleInitializer]
-        internal static void Init() => AppData.Root = Path.Combine(TestDir.New(), "appdata");
+        internal static void Init()
+        {
+            AppData.Root = Path.Combine(TestDir.New(), "appdata");
+            BusyFile.WaitMs = 1500;                                               // тесты с занятым файлом не ждут настоящие 12 секунд
+        }
     }
 
     public class AppDataTests

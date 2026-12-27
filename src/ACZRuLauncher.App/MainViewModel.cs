@@ -168,6 +168,13 @@ namespace ACZRuLauncher
         public double ProgressWidth => Math.Round(368 * Math.Max(0, Math.Min(1, ProgressFraction)));
         public string ProgressPercent => ((int)Math.Round(100 * Math.Max(0, Math.Min(1, ProgressFraction)))).ToString();
 
+        /// <summary>Запись или закачка продвинулась.</summary>
+        private void Moved(InstallProgress x)
+        {
+            ProgressStatus = x.Status;
+            if (!double.IsNaN(x.Fraction)) ProgressFraction = x.Fraction;
+        }
+
         // путь
         private bool _pathOpen;
         public bool PathOpen { get => _pathOpen; set => Set(ref _pathOpen, value); }
@@ -342,7 +349,7 @@ namespace ACZRuLauncher
             string? message = null;
             try
             {
-                var p = new Progress<InstallProgress>(x => { ProgressStatus = x.Status; ProgressFraction = x.Fraction; });
+                var p = new Progress<InstallProgress>(Moved);
                 if (install) await _installer.InstallAsync(p, cts.Token);
                 else await _installer.RemoveAsync(p, cts.Token);
                 ProgressFraction = 1; ProgressStatus = "Готово";
@@ -507,7 +514,7 @@ namespace ACZRuLauncher
             var cancel = new CancellationTokenSource();
             try
             {
-                var p = new Progress<InstallProgress>(x => { ProgressStatus = x.Status; ProgressFraction = x.Fraction; });
+                var p = new Progress<InstallProgress>(Moved);
                 SetDownload(cancel);
                 string staged;
                 try { staged = await Task.Run(() => Updates.DownloadVerifiedAsync(latest, _exePath, p, cancel.Token, StallMs)); }

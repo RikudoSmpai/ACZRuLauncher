@@ -17,6 +17,7 @@ namespace ACZRuLauncher.Core
     {
         public InstallProgress(string status, double fraction) { Status = status; Fraction = fraction; }
         public string Status { get; }
+        /// <summary>NaN — доля прежняя, сменился только текст.</summary>
         public double Fraction { get; }
     }
 
@@ -341,7 +342,7 @@ namespace ACZRuLauncher.Core
                 foreach (var name in old)
                 {
                     progress.Report(new InstallProgress($"Возвращаю оригинал {name}…", 0.6));
-                    RestoreOne(name, Spec(name));
+                    RestoreOne(name, Spec(name), progress);
                 }
                 old.Clear();
             }
@@ -371,7 +372,7 @@ namespace ACZRuLauncher.Core
             //    «Только чтение» у файлов раздачи снимаем сами; если запись всё равно запрещена — понятная ошибка
             //    здесь, пока архивы не тронуты (24.11: иначе ложное «вернуть оригинал не удалось» про целые файлы).
             EnsureGameClosed();
-            foreach (var p in patches) EnsureWritable(p.Name);
+            foreach (var p in patches) EnsureWritable(p.Name, progress);
             RestoreOld();
             foreach (var p in patches) WriteBackup(p.Name, p.Spec, p.Patch);
             Log("бэкап областей: " + BackupDir);
@@ -387,7 +388,7 @@ namespace ACZRuLauncher.Core
                     var sub = Scale(progress, 0.6 + 0.4 * i / patches.Count, 0.6 + 0.4 * (i + 1) / patches.Count);
                     sub.Report(new InstallProgress($"Записываю {name}…", 0));
                     touched.Add(name);
-                    WritePatch(name, patch);
+                    WritePatch(name, patch, sub);
                     var sha = Verify(name, patch, spec, sub);
                     Save(Bpath(name, "installed.json"), new InstalledInfo
                     {
@@ -405,13 +406,13 @@ namespace ACZRuLauncher.Core
                 {
                     if (!touched.Contains(p.Name)) continue;                         // запись до него не дошла
                     if (IsOriginal(p.Name, p.Spec)) { Log($"{p.Name}: не изменён — откат не нужен"); continue; }
-                    try { RestoreOne(p.Name, p.Spec); }
+                    try { RestoreOne(p.Name, p.Spec, progress); }
                     catch (Exception rex) { failed.Add(p.Name); Log($"{p.Name}: откат не удался: {rex.Message}"); }
                 }
                 var why = ex is OperationCanceledException ? "Установка отменена" : "Установка не удалась: " + Friendly(ex);
                 if (failed.Count == 0) throw new InstallException(why + ". Файлы игры возвращены к оригиналу.", ex);
-                throw new InstallException(why + $". Вернуть оригинал {string.Join(", ", failed)} не удалось — " +
-                                           "Steam → Свойства игры → Установленные файлы → «Проверить целостность файлов».", ex);
+                throw new InstallException(why + $". Вернуть оригинал {string.Join(", ", failed)} не удалось. Закройте другие программы и нажмите «Исправить». " +
+                                           "Не поможет — Steam → Свойства игры → Установленные файлы → «Проверить целостность файлов».", ex);
             }
             // 6. русское меню и модуль acz.exe — только когда оба архива стоят и проверены
             InstallMenu();
@@ -645,9 +646,9 @@ namespace ACZRuLauncher.Core
             TryDelete(Bpath(name, "installed.json"));
         }
 
-        private void WritePatch(string name, ArcPatch p)
+        private void WritePatch(string name, ArcPatch p, IProgress<InstallProgress> progress)
         {
-            using var f = OpenForWrite(Target(name));
+            using var f = OpenForWrite(Target(name), progress);
             f.Seek(p.TableFileOffset, SeekOrigin.Begin);
             f.Write(p.TableNew, 0, p.TableNew.Length);
             f.Flush(true);
@@ -707,7 +708,7 @@ namespace ACZRuLauncher.Core
             for (int i = 0; i < todo.Count; i++)
             {
                 progress.Report(new InstallProgress($"Возвращаю оригинал {todo[i].Name}…", 0.5 + 0.5 * i / todo.Count));
-                RestoreOne(todo[i].Name, Spec(todo[i].Name));
+                RestoreOne(todo[i].Name, Spec(todo[i].Name), progress);
             }
             RestoreMenu();
             if (foreign.Count > 0) throw new InstallException(ForeignText(foreign));
@@ -715,7 +716,7 @@ namespace ACZRuLauncher.Core
         }
 
         /// <summary>Откат областей одного архива с проверкой «без записи» и после записи. Бросает, если оригинал не получился.</summary>
-        private void RestoreOne(string name, PackArchive spec)
+        private void RestoreOne(string name, PackArchive spec, IProgress<InstallProgress> progress)
         {
             var path = Target(name);
             var bk = LoadBackup(name, spec) ?? throw new InstallException(NoBackupText(name));
@@ -726,7 +727,7 @@ namespace ACZRuLauncher.Core
             ClearReadOnly(path);
             var table = File.ReadAllBytes(Bpath(name, "table.bin"));
             var trailer = File.ReadAllBytes(Bpath(name, "trailer.bin"));
-            using (var f = OpenForWrite(path))
+            using (var f = OpenForWrite(path, progress))
             {
                 f.Seek(bk.TableFileOff, SeekOrigin.Begin);
                 f.Write(table, 0, table.Length);
@@ -752,11 +753,11 @@ namespace ACZRuLauncher.Core
 
         /// <summary>Перед записью: снять «только чтение» (у файлов раздачи торрента он бывает) и проверить, что архив
         /// открывается на запись. Бросает понятный InstallException — до бэкапа, архивы не тронуты.</summary>
-        private void EnsureWritable(string name)
+        private void EnsureWritable(string name, IProgress<InstallProgress> progress)
         {
             var path = Target(name);
             ClearReadOnly(path);
-            using (OpenForWrite(path)) { }
+            using (OpenForWrite(path, progress)) { }
         }
 
         private static void ClearReadOnly(string path)
@@ -779,9 +780,9 @@ namespace ACZRuLauncher.Core
             catch { return false; }
         }
 
-        private static FileStream OpenForWrite(string path)
+        private static FileStream OpenForWrite(string path, IProgress<InstallProgress> progress)
         {
-            try { return new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None, 1 << 16); }
+            try { return BusyFile.Open(path, () => new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None, 1 << 16), progress); }
             catch (UnauthorizedAccessException ex)
             {
                 throw new InstallException($"Нет прав на запись в {System.IO.Path.GetFileName(path)}. Снимите «только чтение» или запустите лаунчер от имени администратора. ({ex.Message})", ex);
