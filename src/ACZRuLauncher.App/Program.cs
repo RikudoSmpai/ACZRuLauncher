@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.InteropServices;
 using Avalonia;
 
 namespace ACZRuLauncher
@@ -8,6 +9,9 @@ namespace ACZRuLauncher
         [STAThread]
         public static int Main(string[] args)
         {
+            // Прогрев задач .NET, пока окна нет. Первая задача процесса один раз настраивает трассировку и при этом разбирает сообщения
+            // окна; придись это на открытое окно — оно ждало бы поток отрисовки, а тот конца настройки, и лаунчер завис бы навсегда
+            System.Threading.Tasks.Task.Run(() => { }).Wait();
             // --backup-dir <папка>: журнал и все данные лаунчера тоже туда, настоящая папка не трогается
             for (int i = 0; i < args.Length - 1; i++)
                 if (args[i] == "--backup-dir") ACZRuLauncher.Core.AppData.Root = System.IO.Path.GetFullPath(args[i + 1].Trim('"', '\''));
@@ -34,7 +38,10 @@ namespace ACZRuLauncher
             try
             {
                 NativeLoader.Ensure();
-                return BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
+                var app = BuildAvaloniaApp();
+                // снимок рисуем без видеокарты: с ней окно за краем экрана иногда виснет или падает при закрытии
+                if (Array.IndexOf(args, "--shot") >= 0) app = app.With(new Win32PlatformOptions { RenderingMode = new[] { Win32RenderingMode.Software } });
+                return app.StartWithClassicDesktopLifetime(args);
             }
             catch (Exception ex)
             {
@@ -49,19 +56,27 @@ namespace ACZRuLauncher
             }
         }
 
+        [DllImport("kernel32.dll")] private static extern IntPtr GetCurrentProcess();
+        [DllImport("kernel32.dll")] private static extern bool TerminateProcess(IntPtr process, uint code);
+
+        /// <summary>Окно закрыто, файлы дописаны — процесс завершается сразу. Обычный выход сначала останавливает .NET, а драйвер
+        /// видеокарты ещё зовёт его код, и лаунчер иногда падал уже после закрытия (0xC0020001).</summary>
+        internal static void Quit(int code) => TerminateProcess(GetCurrentProcess(), (uint)code);
+
         private static string? _oldExe, _startedEvent;
 
         /// <summary>Окно открылось (или пошёл прогон без окна): прежний exe об этом ждёт и закрывается, после него убираем файл.</summary>
         internal static System.Threading.Tasks.Task Started()
         {
             ACZRuLauncher.Core.SelfUpdate.ReportStarted(_startedEvent);
-            var old = _oldExe;
             var args = Environment.GetCommandLineArgs();
             bool show = Array.IndexOf(args, "--shot") >= 0 || Array.IndexOf(args, "--demo") >= 0;      // показ на диск не ходит
             return System.Threading.Tasks.Task.Run(() =>
             {
-                if (old != null) ACZRuLauncher.Core.SelfUpdate.CleanupOld(old);
-                if (!show) ACZRuLauncher.Core.SelfUpdate.CleanStaging();          // окно закрыли посреди закачки — недокачанное осталось
+                if (show && _oldExe == null) return;
+                // без ключа — прошлый раз новый лаунчер закрыли раньше, чем прежний удалился
+                ACZRuLauncher.Core.SelfUpdate.CleanupOld(_oldExe ?? args[0] + ACZRuLauncher.Core.SelfUpdate.OldSuffix);
+                ACZRuLauncher.Core.SelfUpdate.CleanStaging();                     // окно закрыли посреди закачки — недокачанное осталось
             });
         }
 
