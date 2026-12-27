@@ -502,7 +502,7 @@
           </Grid>
 
           <!-- действия под кнопкой -->
-          <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,6,0,0" Spacing="6">
+          <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,6,0,0" Spacing="6" IsVisible="{Binding !CloseNoteVisible}">
             <Button Classes="link" Content="Что ставится" Click="Info_Click" IsVisible="{Binding !IsError}"/>
             <Button Classes="link danger" Content="Удалить перевод" Click="Remove_Click" IsVisible="{Binding RemoveVisible}"
                     ToolTip.Tip="Вернуть a.arc и d.arc к оригиналу"/>
@@ -615,7 +615,7 @@
           <StackPanel IsVisible="{Binding PathOpen}" Margin="25,0,25,10" Spacing="4">
             <Grid ColumnDefinitions="Auto,*,92">
               <TextBlock Text="Папка ACZero" FontSize="11" Foreground="#bca39a" VerticalAlignment="Center" Margin="0,0,10,0"/>
-              <TextBox Grid.Column="1" Classes="path" Classes.invalid="{Binding PathInvalid}" Text="{Binding GamePath, Mode=TwoWay}" Margin="0,0,10,0" IsEnabled="{Binding PathEnabled}"
+              <TextBox Grid.Column="1" Classes="path" Classes.invalid="{Binding PathInvalid}" Text="{Binding GamePath, Mode=TwoWay}" Margin="0,0,10,0" IsReadOnly="{Binding !PathEnabled}"
                        ToolTip.Tip="{Binding PathHint}" Watermark="…\steamapps\common\ACE COMBAT ZERO THE BELKAN WAR (Steam Version)\ACZero"/>
               <Button Grid.Column="2" Classes="browse" IsEnabled="{Binding BrowseEnabled}" Click="Browse_Click">
                 <StackPanel Orientation="Horizontal" Spacing="7">

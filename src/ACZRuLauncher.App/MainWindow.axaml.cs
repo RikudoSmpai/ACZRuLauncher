@@ -49,7 +49,7 @@ namespace ACZRuLauncher
                 Opened += async (_, _) =>
                 {
                     await System.Threading.Tasks.Task.Delay(releasesUrl != null ? 2000 : 600);
-                    if (demo?.StartsWith("closing", StringComparison.Ordinal) == true) Close();       // окно обязано остаться и сказать почему
+                    if (demo?.StartsWith("closing", StringComparison.Ordinal) == true) { Close(); await System.Threading.Tasks.Task.Delay(300); }     // окно обязано остаться и сказать почему
                     try
                     {
                         var size = new Avalonia.PixelSize((int)Width, (int)Height);
