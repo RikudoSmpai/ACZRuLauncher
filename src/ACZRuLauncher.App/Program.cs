@@ -82,6 +82,7 @@ namespace ACZRuLauncher
             ACZRuLauncher.Core.SelfUpdate.ReportStarted(_startedEvent);
             if (_keepDisk) return;
             ACZRuLauncher.Core.SelfUpdate.MarkWorked(Exe);
+            if (NativeLoader.Folder != null) ACZRuLauncher.Core.NativeCleanup.Clean(NativeLoader.Folder);
         }
 
         public static AppBuilder BuildAvaloniaApp()

@@ -19,6 +19,9 @@ namespace ACZRuLauncher
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern IntPtr LoadLibrary(string path);
 
+        /// <summary>Папка этой версии; null — библиотеки ещё не распакованы (прогон без окна).</summary>
+        public static string? Folder { get; private set; }
+
         public static void Ensure()
         {
             var asm = typeof(NativeLoader).Assembly;
@@ -28,6 +31,7 @@ namespace ACZRuLauncher
             var root = Path.Combine(ACZRuLauncher.Core.AppData.Root, "native");
             var dir = Path.Combine(root, Stamp(asm));
             Directory.CreateDirectory(dir);
+            Folder = dir;
 
             foreach (var res in names)
             {
@@ -52,7 +56,7 @@ namespace ACZRuLauncher
             foreach (var f in Directory.GetFiles(dir, "*.dll")) LoadLibrary(f);
         }
 
-        /// <summary>Папка на версию сборки: у нового exe свой набор, старые не мешают.</summary>
+        /// <summary>Папка на версию сборки: у нового exe свой набор. Папки прежних версий убирает NativeCleanup.</summary>
         private static string Stamp(Assembly asm)
         {
             try
