@@ -453,6 +453,20 @@ namespace ACZRuLauncher.Tests
             AssertOriginal(w);
         }
 
+        /// <summary>Пишет окно от администратора: обычному окну его замок даже открыть нельзя.</summary>
+        [Fact]
+        public void LockOfAdminWindow_SameClearText()
+        {
+            var w = Make();
+            var rights = new System.Security.AccessControl.MutexSecurity();
+            rights.SetSecurityDescriptorSddlForm("D:P(A;;GA;;;SY)");           // только система
+            using var admin = new Mutex(false, GameLock.Name(w.Game), out _, rights);
+            Assert.Throws<UnauthorizedAccessException>(() => new Mutex(false, GameLock.Name(w.Game)));
+            foreach (var act in new Action[] { () => w.Installer().Install(NoProgress, CancellationToken.None), () => w.Installer().Remove(NoProgress, CancellationToken.None) })
+                Assert.Equal(GameLock.BusyText, Assert.Throws<InstallException>(act).Message);
+            AssertOriginal(w);
+        }
+
         [Fact]
         public void SrcExtra_CopiesFromOtherFilesOfTheArchive()
         {

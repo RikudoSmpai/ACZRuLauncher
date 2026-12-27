@@ -19,11 +19,18 @@ namespace ACZRuLauncher.Core
             if (!Try(gameDir, action)) { InstallLog.Write("отказ: файлы игры меняет другое окно лаунчера"); throw new InstallException(BusyText); }
         }
 
-        /// <summary>false — занято, ничего не сделано. Из-под своего же замка вызывать можно.</summary>
+        internal static string Name(string path) => @"Local\ACZRuLauncher." +
+            Hashing.Sha256(Encoding.UTF8.GetBytes(System.IO.Path.GetFullPath(path).TrimEnd('\\', '/').ToLowerInvariant())).Substring(0, 16);
+
+        /// <summary>false — занято, ничего не сделано. Из-под своего же замка вызывать можно. Подмена самого лаунчера запирается так же,
+        /// по пути к его exe.</summary>
         public static bool Try(string gameDir, Action action)
         {
-            var key = Hashing.Sha256(Encoding.UTF8.GetBytes(System.IO.Path.GetFullPath(gameDir).TrimEnd('\\', '/').ToLowerInvariant())).Substring(0, 16);
-            using var mutex = new Mutex(false, @"Local\ACZRuLauncher." + key);
+            Mutex mutex;
+            // замок есть, а открыть его нельзя: его держит окно, запущенное от администратора
+            try { mutex = new Mutex(false, Name(gameDir)); }
+            catch (UnauthorizedAccessException) { return false; }
+            using var _ = mutex;
             bool got;
             try { got = mutex.WaitOne(0); }
             catch (AbandonedMutexException) { got = true; }                       // тот лаунчер убили посреди записи
