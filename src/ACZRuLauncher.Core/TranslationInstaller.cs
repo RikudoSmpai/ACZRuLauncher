@@ -226,13 +226,36 @@ namespace ACZRuLauncher.Core
                 }
             }
             // у одного и того же оригинала копия всегда одинакова, поэтому хватает любой
-            if (any != null && ShaIfRolledBack(path, LoadBackup(any, name, spec)!, any) == spec.OrigSha256 && Adopt(any, name, null))
+            if (any != null && !IsWholeForeign(path, scan, spec) && ShaIfRolledBack(path, LoadBackup(any, name, spec)!, any) == spec.OrigSha256 && Adopt(any, name, null))
             {
                 s.State = ArcState.Interrupted;
                 return s;
             }
             s.State = ArcState.Foreign;
             return s;
+        }
+
+        /// <summary>Архив целый, а записи о нём у нас нет: это чужой мод, дописанный в конец так же, как наш перевод. У оборванной записи
+        /// контрольная сумма архива не сходится. Исключение — целый архив, устроенный в точности как наш: так выглядит установка
+        /// лаунчера 1.0.2, у которого питание отключили до записи о ней. Своих будущих сумм 1.0.2 заранее не записывал.</summary>
+        private static bool IsWholeForeign(string path, Hashing.ScanResult scan, PackArchive spec)
+        {
+            try
+            {
+                using var arc = new AczArchive(path);
+                if (scan.ChecksumCalc != arc.ChecksumStored()) return false;
+                var ours = new HashSet<string>(spec.Files.Select(f => f.Path), StringComparer.Ordinal);
+                long at = spec.OrigSize - AczArchive.Hdr - AczArchive.Trail;
+                var added = arc.Entries.Where(e => e.Offset >= at).ToList();
+                if (!ours.SetEquals(added.Select(e => e.Name))) return true;
+                foreach (var e in added)                                          // файлы пакета подряд, в порядке таблицы, и больше ничего
+                {
+                    if (e.Offset != at) return true;
+                    at += e.Stored;
+                }
+                return arc.BodyLength - at > 3;
+            }
+            catch (Exception ex) when (ex is InvalidDataException || ex is EndOfStreamException || ex is OverflowException) { return false; }      // таблица или хвост недописаны
         }
 
         private IEnumerable<string> OtherDirs()

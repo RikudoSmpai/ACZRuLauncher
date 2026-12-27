@@ -242,6 +242,102 @@ namespace ACZRuLauncher.Tests
             AssertOriginal(w);
         }
 
+        /// <summary>Мод, который, как и мы, дописывает файлы в конец архива и правит таблицу.</summary>
+        private static byte[] Mod(byte[] arc, params (string Path, byte[] Data)[] files)
+        {
+            var p = Path.Combine(TestDir.New(), "мод.arc");
+            File.WriteAllBytes(p, arc);
+            ArcPatch patch;
+            using (var a = new AczArchive(p)) patch = ArcPatch.Build(a, files.ToDictionary(f => f.Path, f => f.Data));
+            var o = arc.Take((int)patch.TailFileOffset).Concat(patch.TailNew).ToArray();
+            patch.TableNew.CopyTo(o, patch.TableFileOffset);
+            return o;
+        }
+
+        /// <summary>Перевод стоит в другой копии игры или стоял здесь раньше, а теперь в архиве чужой мод. Это не наш обрыв.</summary>
+        [Fact]
+        public void AppendingMod_IsForeign_NotOurInterruption()
+        {
+            foreach (var moved in new[] { false, true })
+            {
+                var w = Make();
+                var data = Path.Combine(Path.GetDirectoryName(w.Game)!, "backups");
+                w.Backup = Path.Combine(data, "1111");
+                w.Installer().Install(NoProgress, CancellationToken.None);
+                byte[] ours = File.ReadAllBytes(w.A), text = Synthetic.Text(90, 7000);
+                if (moved) w.Backup = Path.Combine(data, "2222"); else w.Installer().Remove(NoProgress, CancellationToken.None);
+                foreach (var mod in new[]
+                {
+                    Mod(w.OrigA, ("data/other.bin", Synthetic.Noise(91, 5000))),
+                    Mod(w.OrigA, ("data/caption/uk/m01.bin", text)),              // тот же файл, что и у нас
+                    Mod(ours, ("data/other.bin", Synthetic.Noise(92, 100))),      // поверх нашего перевода
+                    Mod(ours, ("data/caption/uk/m01.bin", text)),
+                })
+                {
+                    File.WriteAllBytes(w.A, mod); File.WriteAllBytes(w.D, w.OrigD);
+                    var inst = w.Installer(); inst.OtherBackups = data;
+                    Assert.Equal(ArcState.Foreign, inst.Inspect().Archives.Single(a => a.Name == "a.arc").State);
+                    Assert.Throws<InstallException>(() => inst.Install(NoProgress, CancellationToken.None));
+                    Assert.Throws<InstallException>(() => inst.Remove(NoProgress, CancellationToken.None));
+                    Assert.Equal(mod, File.ReadAllBytes(w.A));
+                }
+            }
+        }
+
+        /// <summary>Настоящий обрыв в любом месте записи и снятия лаунчер чинит сам, как и раньше. Порядок, в котором куски попали на
+        /// диск, при отключении питания любой.</summary>
+        [Fact]
+        public void RealInterruption_AnyPoint_IsStillRepaired()
+        {
+            var w = Make();
+            w.Installer().Install(NoProgress, CancellationToken.None);
+            byte[] done = File.ReadAllBytes(w.A), orig = w.OrigA;
+            long at; int len;
+            using (var arc = new AczArchive(w.A)) { at = arc.TableFileOffset; len = arc.TableLen; }
+            int end = orig.Length - 8;
+            byte[] Mix(int table, int tail, int size, bool zeros = false)         // сколько байт таблицы и хвоста новые
+            {
+                var o = new byte[size];
+                Array.Copy(orig, o, Math.Min(orig.Length, size));
+                Array.Copy(done, at, o, at, table);
+                if (!zeros) Array.Copy(done, end, o, end, Math.Min(tail, size - end));
+                return o;
+            }
+            var cuts = new List<byte[]>
+            {
+                Mix(1, 0, orig.Length), Mix(len / 2, 0, orig.Length), Mix(len, 0, orig.Length), Mix(len, 100, end + 100), Mix(len, 4, orig.Length),
+                Mix(len, done.Length - end - 8, done.Length), Mix(len, done.Length - end - 1, done.Length), Mix(len, 0, done.Length, zeros: true),
+                Mix(0, done.Length - end, done.Length), Mix(len / 2, done.Length - end, done.Length),            // хвост на диске, таблица нет; так же рвётся и снятие
+                Mix(0, 8, orig.Length),
+            };
+            foreach (var dirty in cuts)
+                foreach (var repair in new[] { true, false })
+                {
+                    File.WriteAllBytes(w.A, dirty); File.WriteAllBytes(w.D, w.OrigD);
+                    foreach (var f in Directory.GetFiles(w.Backup, "*.installed.json")) File.Delete(f);
+                    Assert.Equal(ArcState.Interrupted, w.Installer().Inspect().Archives.Single(a => a.Name == "a.arc").State);
+                    if (repair) { w.Installer().Install(NoProgress, CancellationToken.None); Assert.Equal(done, File.ReadAllBytes(w.A)); }
+                    w.Installer().Remove(NoProgress, CancellationToken.None);
+                    AssertOriginal(w);
+                }
+        }
+
+        /// <summary>1.0.2 записала архив целиком, а записать «установлено» не успела; потом лаунчер обновили вместе с переводом.</summary>
+        [Fact]
+        public void Launcher102_PowerLostBeforeRecord_IsRepaired()
+        {
+            var w = Make();
+            w.Installer().Install(NoProgress, CancellationToken.None);
+            foreach (var f in Directory.GetFiles(w.Backup, "*.installed.json")) File.WriteAllBytes(f, new byte[0]);
+            File.WriteAllBytes(w.D, w.OrigD);
+            var next = w.Installer(NextPack(w, "t-2", 900));
+            Assert.Equal(Overall.NeedsRepair, next.Inspect().Overall);
+            next.Install(NoProgress, CancellationToken.None);
+            Assert.Equal(Overall.Installed, next.Inspect().Overall);
+            next.Remove(NoProgress, CancellationToken.None);
+            AssertOriginal(w);
+        }
+
         [Fact]
         public void ForeignArchive_IsNotTouched()
         {
