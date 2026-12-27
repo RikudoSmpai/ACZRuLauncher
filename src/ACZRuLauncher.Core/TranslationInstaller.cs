@@ -147,7 +147,7 @@ namespace ACZRuLauncher.Core
         {
             var full = System.IO.Path.GetFullPath(gameDir).TrimEnd('\\', '/').ToLowerInvariant();
             var id = Hashing.Sha256(Encoding.UTF8.GetBytes(full)).Substring(0, 16);
-            return System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ACZRuLauncher", "backup", id);
+            return System.IO.Path.Combine(AppData.Backups, id);
         }
 
         public static bool DefaultIsGameRunning()
@@ -800,8 +800,7 @@ namespace ACZRuLauncher.Core
     /// <summary>Лог установки: %LOCALAPPDATA%\ACZRuLauncher\install.log, при 2 МБ уходит в install.prev.log.</summary>
     public static class InstallLog
     {
-        public static string Path =>
-            System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ACZRuLauncher", "install.log");
+        public static string Path => System.IO.Path.Combine(AppData.Root, "install.log");
 
         private static readonly object Gate = new object();
 

@@ -8,6 +8,9 @@ namespace ACZRuLauncher
         [STAThread]
         public static int Main(string[] args)
         {
+            // --backup-dir <папка>: журнал и все данные лаунчера тоже туда, настоящая папка не трогается
+            for (int i = 0; i < args.Length - 1; i++)
+                if (args[i] == "--backup-dir") ACZRuLauncher.Core.AppData.Root = System.IO.Path.GetFullPath(args[i + 1].Trim('"', '\''));
             // --updated-from <старый exe>: мы — свежескачанная версия, убираем старый файл
             for (int i = 0; i < args.Length - 1; i++)
                 if (args[i] == ACZRuLauncher.Core.SelfUpdate.UpdatedFromArg) ACZRuLauncher.Core.SelfUpdate.CleanupOld(args[i + 1].Trim('"', '\''));

@@ -188,8 +188,7 @@ namespace ACZRuLauncher.Core
         public const string OldSuffix = ".old";
         public const string UpdatedFromArg = "--updated-from";
 
-        public static string StagingDir =>
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ACZRuLauncher", "update");
+        public static string StagingDir => Path.Combine(AppData.Root, "update");
 
         /// <summary>current → current.old, staged → current, запуск нового с --updated-from. Вызывающий после этого закрывается.</summary>
         public static void SwapAndStart(string currentExe, string stagedExe, string extraArgs)
