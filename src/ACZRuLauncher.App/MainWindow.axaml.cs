@@ -45,7 +45,11 @@ namespace ACZRuLauncher
                 await System.Threading.Tasks.Task.Delay(WarmUpMs);
                 await System.Threading.Tasks.Task.Run(Program.Worked);
             };
-            Closing += (_, e) => { if (!_vm.MayClose()) e.Cancel = true; };       // крестик, Alt+F4, панель задач, выключение Windows
+            // крестик, Alt+F4, панель задач, выключение Windows
+            Closing += (_, e) => { if (!_vm.MayClose(e.CloseReason == WindowCloseReason.OSShutdown)) e.Cancel = true; };
+            void Block() => ShutdownBlock.Set(TryGetPlatformHandle()?.Handle ?? IntPtr.Zero, _vm.BusyText);
+            _vm.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(MainViewModel.BusyText)) Block(); };
+            if (_vm.BusyText != null) Opened += (_, _) => Block();                // показ «closing»: состояние раньше окна
 
             // --shot <png>: окно рендерит себя в файл и закрывается (проверка вида без захвата экрана)
             if (shot != null)

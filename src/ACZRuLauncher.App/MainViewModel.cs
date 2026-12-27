@@ -171,6 +171,7 @@ namespace ACZRuLauncher
         /// <summary>Запись или закачка продвинулась.</summary>
         private void Moved(InstallProgress x)
         {
+            NotStuck();
             ProgressStatus = x.Status;
             if (!double.IsNaN(x.Fraction)) ProgressFraction = x.Fraction;
         }
@@ -342,7 +343,7 @@ namespace ACZRuLauncher
         {
             if (_installer == null) return;
             var cts = new CancellationTokenSource();
-            _busyText = WritingText;
+            WriteBegins(WritingText, WritingStuckText);
             Phase = Phase.Installing;
             ProgressSource = install ? "Пакет перевода внутри лаунчера → a.arc, d.arc" : "Бэкап → a.arc, d.arc";
             ProgressFraction = 0; ProgressStatus = "Подготовка…";
@@ -389,7 +390,7 @@ namespace ACZRuLauncher
 
         public void SetPathFromPicker(string folder) => GamePath = folder;
 
-        /// <summary>Режим показа: --demo checking|install|installing|ready|update|repair|error|foreign|nopack|about|menufixed|menunoini. Диск не трогается.</summary>
+        /// <summary>Режим показа: --demo checking|install|installing|closing|closing-stuck|ready|update|repair|error|foreign|nopack|about|menufixed|menunoini. Диск не трогается.</summary>
         public void ApplyDemo(string demo)
         {
             // «…-path»: то же состояние с раскрытой папкой игры — тело окна ниже всего (так «О программе» ломался в PW 1.0.7)
@@ -418,7 +419,9 @@ namespace ACZRuLauncher
                     Phase = Phase.Installing; ProgressStatus = "Скачиваю версию 1.1.0…"; ProgressFraction = 0.38; ProgressSource = _channel.ProgressSource;
                     SetDownload(new CancellationTokenSource()); break;
                 case "closing":
-                    Phase = Phase.Installing; ProgressStatus = "Записываю a.arc…"; ProgressFraction = 0.67; _busyText = WritingText;
+                case "closing-stuck":
+                    Phase = Phase.Installing; ProgressStatus = "Записываю a.arc…"; ProgressFraction = 0.67; WriteBegins(WritingText, WritingStuckText);
+                    if (demo == "closing-stuck") StuckAfter = TimeSpan.Zero;
                     ProgressSource = "Пакет перевода внутри лаунчера → a.arc, d.arc"; break;
                 case "ready":
                     Phase = Phase.Ready; Hint = "Перевод установлен."; break;
@@ -519,7 +522,7 @@ namespace ACZRuLauncher
                 string staged;
                 try { staged = await Task.Run(() => Updates.DownloadVerifiedAsync(latest, _exePath, p, cancel.Token, StallMs)); }
                 finally { SetDownload(null); }                                    // подмену файла уже не прервать
-                _busyText = "Дождитесь конца обновления, лаунчер перезапустится сам.";
+                WriteBegins(UpdatingText, UpdatingStuckText);
                 ProgressStatus = "Перезапуск…"; ProgressFraction = 1;
                 await Task.Run(() => SelfUpdate.SwapAndStart(_exePath, staged, ""));
                 WriteDone();

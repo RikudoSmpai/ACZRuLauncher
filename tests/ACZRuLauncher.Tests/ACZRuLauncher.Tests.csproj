@@ -27,6 +27,7 @@
   <!-- состояния окна без самого окна: этому коду Avalonia не нужна -->
   <ItemGroup>
     <Compile Include="..\..\src\ACZRuLauncher.App\MainViewModel*.cs" LinkBase="App" />
+    <Compile Include="..\..\src\ACZRuLauncher.App\ShutdownBlock.cs" LinkBase="App" />
     <Reference Include="System.Net.Http" />
   </ItemGroup>
 
