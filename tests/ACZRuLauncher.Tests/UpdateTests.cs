@@ -157,11 +157,11 @@ namespace ACZRuLauncher.Tests
             Assert.True(vm.UpdateDot && vm.AboutOpen && !vm.CancelVisible);
 
             var run = vm.UpdateActionAsync();
-            for (int i = 0; i < 100 && vm.ProgressFraction < .1; i++) await Task.Delay(50);
+            await WindowGuardTests.Until(() => vm.ProgressFraction > .1, "загрузка пошла");
             Assert.True(vm.CancelVisible && vm.IsInstalling && !vm.AboutOpen && vm.ProgressFraction > .1);
             Assert.True(vm.MayClose());                                           // закачку бросить можно
             vm.CancelDownload();
-            Assert.Same(run, await Task.WhenAny(run, Task.Delay(5000)));
+            Assert.Same(run, await Task.WhenAny(run, Task.Delay(15000)));
             Assert.Equal("Загрузка отменена.", vm.UpdateStatus);
             Assert.True(vm.IsInstall && vm.UpdateActionEnabled && vm.AboutOpen && !vm.CancelVisible);
 

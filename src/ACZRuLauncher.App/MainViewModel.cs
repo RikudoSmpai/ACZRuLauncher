@@ -353,7 +353,7 @@ namespace ACZRuLauncher
                 var p = new Progress<InstallProgress>(Moved);
                 if (install) await _installer.InstallAsync(p, cts.Token);
                 else await _installer.RemoveAsync(p, cts.Token);
-                ProgressFraction = 1; ProgressStatus = "Готово";
+                Moved(new InstallProgress("Готово", 1));                          // вести от полосы могут опоздать, а предупреждение уже не верно
                 message = install ? "Перевод установлен. Можно играть." : "Перевод удалён, файлы игры — оригинальные.";
                 if (install && _installer.ModuleMessage != null) message += " " + _installer.ModuleMessage;
                 await Task.Delay(300);

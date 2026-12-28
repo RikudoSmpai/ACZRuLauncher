@@ -1,6 +1,8 @@
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using ACZRuLauncher.Core;
 using Xunit;
@@ -18,6 +20,12 @@ namespace ACZRuLauncher.Tests
         }
 
         internal static async Task Idle(MainViewModel vm) { do await Task.Delay(20); while (vm.IsBusy); }
+
+        /// <summary>Дождаться. На сервере сборки всё медленнее, чем дома, поэтому срок с запасом, а ошибка говорит, чего ждали.</summary>
+        internal static async Task Until(System.Func<bool> yes, string what)
+        {
+            for (var sw = Stopwatch.StartNew(); !yes(); await Task.Delay(5)) Assert.True(sw.ElapsedMilliseconds < 30000, "не дождались: " + what);
+        }
 
         [Fact]
         public async Task WhileWriting_WindowStays_PathIsLocked()
@@ -43,10 +51,19 @@ namespace ACZRuLauncher.Tests
             Assert.True(vm.IsInstall);
         }
 
+        /// <summary>Пока тест держит файл, лаунчер ждёт его сколько нужно: на медленной машине обычные для тестов полторы секунды кончаются раньше.</summary>
+        private sealed class Patience : System.IDisposable
+        {
+            private readonly int _was = BusyFile.WaitMs;
+            public Patience() { BusyFile.WaitMs = 60000; }
+            public void Dispose() { BusyFile.WaitMs = _was; }
+        }
+
         /// <summary>Запись встала насовсем: первое нажатие предупреждает, второе закрывает. Выключение Windows — не нажатие.</summary>
         [Fact]
         public async Task StuckForMinutes_SecondPressCloses()
         {
+            using var patience = new Patience();
             var w = InstallerTests.Make();
             var vm = await Open(w);
             Assert.InRange(vm.StuckAfter.TotalMilliseconds, SelfUpdate.StartMs + 30000, 5 * 60000);
@@ -54,7 +71,7 @@ namespace ACZRuLauncher.Tests
             using (new FileStream(w.A, FileMode.Open, FileAccess.Read, FileShare.Read))
             {
                 run = vm.PrimaryAsync();
-                for (int i = 0; i < 100 && !vm.ProgressStatus.StartsWith("Жду"); i++) await Task.Delay(10);
+                await Until(() => vm.ProgressStatus.StartsWith("Жду"), "файл занят, окно ждёт");
                 Assert.Equal("Жду, пока освободится a.arc…", vm.ProgressStatus);
                 Assert.True(vm.ProgressFraction > 0);                             // текст сменился, полоса на месте
                 Assert.False(vm.MayClose()); Assert.False(vm.MayClose());         // стоит недавно: сколько ни жми
@@ -69,11 +86,48 @@ namespace ACZRuLauncher.Tests
                 Assert.True(vm.MayClose());
             }
             // запись пошла дальше: прежнее предупреждение снято, второе нажатие снова ничего не закрывает
-            for (int i = 0; i < 300 && vm.ProgressStatus.StartsWith("Жду"); i++) await Task.Delay(5);
+            await Until(() => !vm.ProgressStatus.StartsWith("Жду"), "файл свободен, запись пошла дальше");
             vm.StuckAfter = System.TimeSpan.FromMinutes(3);
             if (vm.BusyText != null) { Assert.DoesNotContain("ещё раз", vm.CloseNote); Assert.False(vm.MayClose()); }
             await run;
             Assert.True(vm.MayClose() && !vm.CloseNoteVisible && vm.BusyText == null && vm.IsReady);
+        }
+
+        /// <summary>После Late вести от полосы приходят с опозданием, всё остальное сразу.</summary>
+        private sealed class LateBar : SynchronizationContext
+        {
+            public volatile bool Late;
+            public override void Post(SendOrPostCallback d, object? state)
+            {
+                if (Late && d.Target is System.Progress<InstallProgress>) Task.Delay(1000).ContinueWith(_ => d(state));
+                else d(state);
+            }
+        }
+
+        /// <summary>«Готово» обогнало полосу: предупреждение о зависшей записи всё равно снято (так падала сборка на GitHub 28.12.2026).</summary>
+        [Fact]
+        public async Task DoneBeforeTheBar_WarningIsGone()
+        {
+            using var patience = new Patience();
+            var w = InstallerTests.Make();
+            var vm = await Open(w);
+            var bar = new LateBar();
+            Task run;
+            using (new FileStream(w.A, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                var own = SynchronizationContext.Current;
+                SynchronizationContext.SetSynchronizationContext(bar);
+                try { run = vm.PrimaryAsync(); } finally { SynchronizationContext.SetSynchronizationContext(own); }
+                await Until(() => vm.ProgressStatus.StartsWith("Жду"), "файл занят, окно ждёт");
+                vm.StuckAfter = System.TimeSpan.Zero;
+                Assert.False(vm.MayClose());
+                Assert.Contains("нажмите ещё раз", vm.CloseNote);
+                vm.StuckAfter = System.TimeSpan.FromMinutes(3);
+                bar.Late = true;
+            }
+            await Until(() => vm.ProgressStatus == "Готово" || vm.BusyText == null, "запись закончилась");
+            Assert.DoesNotContain("ещё раз", vm.CloseNote);
+            await run;
         }
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
