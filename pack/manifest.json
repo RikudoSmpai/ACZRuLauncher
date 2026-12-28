@@ -1,9 +1,9 @@
 {
   "_comment": "Пакет перевода acz-ru-pack/1 для сборки релиза. Сам пакет в репозиторий не кладётся: CI скачивает ассет черновика релиза этого репозитория по asset_id, сверяет sha256 и размер и вшивает в exe (tools/fetch_pack.py, tools/pack.py). Новый пакет = новый черновик + новые asset_id/sha256/size/version + новый тег acz-vX.Y.Z.",
   "name": "acz-ru-pack.zip",
-  "version": "2026.11.21-2",
+  "version": "2026.12.25-1",
   "url": "",
-  "asset_id": 784517339,
-  "sha256": "6ed835845b51fe345d184c1d3c06a7a6018f58794aca71f12cc78cf911bc64f2",
-  "size": 2392609
+  "asset_id": 957411600,
+  "sha256": "4e83e498b76b613548786563a1551defd0b5ebc8820c968f3ec912c91b4a35af",
+  "size": 2393324
 }

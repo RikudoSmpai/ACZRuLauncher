@@ -167,8 +167,12 @@ python tools/pack.py --pack acz-ru-pack.zip --exe dist/raw/ACZRuLauncher.exe --e
    в `pack/manifest.json` вписать `url` (или `asset_id`), `sha256`, `size`, `version`. Пока там заглушка —
    CI честно падает на шаге «Пакет перевода».
 2. `git tag acz-v1.2.3 && git push origin acz-v1.2.3`.
-3. `release-acz.yml`: тесты → `dotnet publish` → `fetch_pack.py` (sha256) → `pack.py` → релиз с
-   `ACZRuLauncher.exe` и `ACZRuLauncher.exe.sha256`.
+3. `release-acz.yml`: тесты → `dotnet publish` → `fetch_pack.py` (sha256) → `pack.py` → **черновик** релиза с
+   `ACZRuLauncher.exe` и `ACZRuLauncher.exe.sha256`. Игроки черновиков не видят.
+4. Скачать exe из черновика (`gh release download acz-v1.2.3`), сверить с `.sha256`, прогнать `--selftest` на настоящей
+   Zero.
+5. Дописать «Что нового» и опубликовать: `gh release edit acz-v1.2.3 --draft=false --latest --notes-file <файл>`.
+   С этой минуты лаунчеры предлагают обновление.
 
 Свой репозиторий (с 23.11, слово Димы): `RikudoSmpai/ACZRuLauncher`, отдельно от лаунчера PW — жалоба на одно не задевает
 другое. Лаунчер берёт `GET /releases?per_page=50` и оставляет только `acz-v*` (не черновик, не пре-релиз, с exe);

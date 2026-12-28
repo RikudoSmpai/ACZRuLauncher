@@ -64,9 +64,12 @@ jobs:
           "$sha  ACZRuLauncher.exe" | Out-File -Encoding ascii -NoNewline dist/ACZRuLauncher.exe.sha256
           Get-Content dist/ACZRuLauncher.exe.sha256
 
-      - name: Релиз
+      # Черновиком: файл сначала скачивают и проверяют на настоящей игре, потом публикуют руками (docs/ACZ.md, «Выпуск»).
+      # Лаунчер игрока черновиков не видит.
+      - name: Релиз (черновик)
         uses: softprops/action-gh-release@v2
         with:
+          draft: true
           name: "Ace Combat Zero — русский перевод v${{ steps.ver.outputs.version }}"
           body: |
             Русский перевод Ace Combat Zero (Steam). Скачайте `ACZRuLauncher.exe` и запустите: перевод уже внутри.
